@@ -8,7 +8,8 @@
   - 会话按 session 一个 Agent，`SnapshotSessionManager` 落盘到 HISTORY_DIR，构造时自动恢复；
   - 工具开放 harness 全套：shell / read / write / edit / web_fetch / web_search(Exa) /
     programmatic_tool_caller / subagent + todos 插件；文件操作锁在 WorkspaceSandbox，shell 默认 cwd 工作区；
-  - 记忆 / environment 注入 / 后台任务 / 服务端缓存默认关掉；Skills / MCP 只在 Bot 显式配置时开启。
+  - 记忆默认开（MEMORY_DIR 文件库，注入 + search_memory，抽取走小模型；一次性委托 agent 不挂）；
+    environment 注入 / 后台任务 / 服务端缓存保持关闭；Skills / MCP 只在 Bot 显式配置时开启。
 """
 from __future__ import annotations
 
@@ -27,9 +28,18 @@ from botconfig import SkillSpec
 from config import ConfigError, resolve_provider_key
 from images import accepts as model_accepts_images
 from projection import ProjectedOpenAIModel, ProjectedOpenAIResponsesModel
-from sandbox import WorkspaceSandbox
+
+# sandbox 已取消（2026-12-05）：文件/命令不再锁工作区，Bot 自带 workspace 只作为
+# 指令里的默认工作目录（见 INSTRUCTIONS）；sandbox.py 保留作历史参考，不再被引用。
 
 DEFAULT_MAX_OUTPUT_TOKENS = 16_384   # max_context_size 配了但 max_output_size 没配时的输出预留
+
+# 主 Bot 的调度提示：工具描述已经说明用法，这里只固定行为边界（避免模型自己发明 Bot）
+MAIN_BOT_INSTRUCTIONS = (
+    "你是主 Bot，可以通过 list_bots 查看队友，用 delegate_to_bot 委派单个任务，"
+    "或用 assign_tasks 并行分配多个任务。委派时写清目标、输入和期望输出；"
+    "不要编造不存在的 Bot，也不要让队友再委派（工具只在你这一层开放）。"
+)
 
 # harness 系统提示之后的领域块：工作区绝对路径必须告诉模型（文件工具只收绝对路径），语言跟随用户。
 # 定位 Personal Agent（偏个人助理）：日常事务、查资料、整理文件、写代码都接，语气自然简短；
@@ -40,8 +50,8 @@ INSTRUCTIONS = """\
 做事直接动手：小步执行、随时汇报进度、做完给结论；删除/覆盖等不可逆操作先说清影响再做。
 回答跟随用户使用的语言（用户写中文就用中文）。语气自然像朋友，简短直接，不堆客套。
 
-硬边界：工作区绝对路径是 {workspace}。文件工具 read/write/edit 只接受绝对路径，
-必须以该路径为前缀，且只能访问工作区内的路径。"""
+硬边界：你的默认工作区绝对路径是 {workspace}。文件与命令操作没有硬性沙箱限制，
+但请默认只在这个目录内工作；超出工作区的读写/删除必须先向用户说明并得到确认。"""
 
 
 def resolve_model(cfg: dict[str, Any], model_ref: str) -> tuple[str, str, dict, dict]:
@@ -120,6 +130,8 @@ def build_model(cfg: dict[str, Any], model_ref: str) -> tuple[Any, str, str, dic
 def build_agent(cfg: dict[str, Any], model_ref: str, workspace: Path, history_dir: Path,
                 session_id: str, extra_instructions: str = "",
                 skills: tuple[SkillSpec, ...] = (), mcp_servers: dict[str, dict[str, Any]] | None = None,
+                *, persist: bool = True, extra_tools: list[Any] | None = None,
+                is_main: bool = False, memory_dir: str | None = None,
                 ) -> tuple[Any, Agent, str, str]:
     """按 model ref + session 造一个 harness agent（一个 session 一个 Agent）。
 
@@ -129,20 +141,29 @@ def build_agent(cfg: dict[str, Any], model_ref: str, workspace: Path, history_di
     """
     model, raw, pname, mdef = build_model(cfg, model_ref)
     budget = context_budget(mdef)
+    session_manager: Any = False
+    if persist:
+        try:
+            session_manager = SnapshotSessionManager(
+                session_id,
+                storage=LocalFileStorage(str(history_dir)),
+                save_latest_on="message",
+            )
+        except ValueError as exc:   # 快照管理器拒收的 sid（路径分隔符等）→ 统一中文配置错误
+            raise ConfigError(f"非法 session id {session_id!r}：{exc}") from exc
+    # Bot 自带工作区：目录不存在则兜底创建（绝对路径进指令，shell/文件工具没有沙箱）
     try:
-        session_manager = SnapshotSessionManager(
-            session_id,
-            storage=LocalFileStorage(str(history_dir)),
-            save_latest_on="message",
-        )
-    except ValueError as exc:   # 快照管理器拒收的 sid（路径分隔符等）→ 统一中文配置错误
-        raise ConfigError(f"非法 session id {session_id!r}：{exc}") from exc
+        Path(workspace).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
     instructions = INSTRUCTIONS.format(workspace=workspace)
     extra = extra_instructions.strip()
     if extra:
         # 桌面端的 Bot 角色（Chief of staff / Reviewer …）：只追加在固定领域指令之后，
         # 不替换工作区边界与语言规则；上限由 session/configure 把守。
         instructions = f"{instructions}\n\n[Bot 角色]\n{extra}"
+    if is_main:
+        instructions = f"{instructions}\n\n[主 Bot 调度]\n{MAIN_BOT_INSTRUCTIONS}"
     # Skills 用内联对象（不读文件，避免绕过 sandbox）；MCP 由 create_harness 连接并发现工具。
     skill_objs = [
         AgentSkill(name=s.name, description=s.description, instructions=s.instructions)
@@ -156,14 +177,17 @@ def build_agent(cfg: dict[str, Any], model_ref: str, workspace: Path, history_di
         builtin_tools={"web_search": "exa"},
         builtin_plugins=[],          # environment 注入关闭；todos 用 SDK 插件显式装配
         plugins=[Todos()],           # 额外给模型 todo_write，便于多步任务跟踪
+        tools=cast(Any, extra_tools or None),
         background_tasks=False,
         caching=False,               # 任意 OpenAI 兼容端点，服务端缓存不可假设
         context_manager="auto" if budget else False,
         session=session_manager,
         skills=cast(Any, skill_objs or False),
         mcp_servers=cast(Any, mcp_servers or None),
-        memory=False,
-        sandbox=WorkspaceSandbox(workspace),
+        # 跨会话记忆（默认开）：harness 策略 = 注入开、search_memory 开、add_memory 关；
+        # 抽取用 web_fetch 同款小模型，agent.shutdown() 时冲刷（runtime._drop_agent 已调）。
+        # 子 agent（memory_dir=None）不挂记忆，避免把临时子任务的发现写进长期记忆。
+        memory=cast(Any, {"dir": memory_dir} if memory_dir else False),
         callback_handler=None,       # 默认 handler 会往 stdout 打印流式文本，污染后端日志
         name="verse-agent",
     )

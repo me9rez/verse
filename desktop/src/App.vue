@@ -10,11 +10,12 @@ import { ctxPercent, fmtK } from './format'
 import {
   boot,
   closeBotDialog,
+  activeEffortLabel,
+  activeModelLabel,
   closeSettings,
   currentBot,
   currentModel,
   currentSession,
-  modelLabel,
   newSession,
   openSettings,
   retry,
@@ -109,7 +110,9 @@ onBeforeUnmount(() => {
       <Composer ref="composer" :hero="empty" :bot-name="currentBot.name" @send="onSend" @stop="stop" />
 
       <div class="meta">
-        <span>{{ modelLabel }}</span>
+        <span>{{ activeModelLabel }}</span>
+        <span class="sep" />
+        <span>思考 {{ activeEffortLabel }}</span>
         <span v-if="ctxText" class="sep" />
         <span v-if="ctxText">{{ ctxText }}</span>
         <span v-if="cacheText" class="sep" />

@@ -16,6 +16,8 @@ import methods_agent
 import methods_config
 import methods_model
 import methods_session
+import methods_sessions_meta
+import methods_skills
 import methods_theme
 import rpc_protocol
 from rpc_protocol import Conn
@@ -33,9 +35,24 @@ HANDLERS: dict[str, Handler] = {
     "thinking/get": methods_model.h_thinking_get,
     "thinking/set": methods_model.h_thinking_set,
     "session/configure": methods_session.h_session_configure,
+    "session/messages": methods_session.h_session_messages,
+    "session/list": methods_sessions_meta.h_session_list,
+    "session/save": methods_sessions_meta.h_session_save,
+    "session/delete": methods_sessions_meta.h_session_delete,
+    "skill/list": methods_skills.h_skill_list,
+    "skill/save": methods_skills.h_skill_save,
+    "skill/delete": methods_skills.h_skill_delete,
+    "bots/set": methods_config.h_bots_set,
+    "mcps/set": methods_config.h_mcps_set,
+    "ui/set": methods_config.h_ui_set,
     "theme/list": methods_theme.h_theme_list,
     "theme/set": methods_theme.h_theme_set,
     "config/get": methods_config.h_config_get,
+    "provider/set": methods_config.h_provider_set,
+    "provider/delete": methods_config.h_provider_delete,
+    "provider/models": methods_config.h_provider_models,
+    "model/set-config": methods_config.h_model_set_config,
+    "model/config-delete": methods_config.h_model_config_delete,
     "initialize": methods_config.h_initialize,
     "ping": methods_config.h_ping,
 }

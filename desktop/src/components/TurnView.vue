@@ -4,6 +4,7 @@ import { summarizeParams, truncate } from '../format'
 import { renderMarkdown } from '../markdown'
 import type { ToolCall, Turn } from '../types'
 import Icon from './Icon.vue'
+import TodoCard from './TodoCard.vue'
 
 const props = defineProps<{ turn: Turn }>()
 
@@ -13,8 +14,31 @@ const toolOpen = ref<Record<string, boolean>>({})
 
 const html = computed(() => renderMarkdown(props.turn.text))
 const busy = computed(() => Boolean(props.turn.streaming))
+const visibleTools = computed(() =>
+  props.turn.tools.filter((tool) => !(tool.name === 'todo_write' && props.turn.todos?.length)),
+)
 
 const FILE_TOOLS = new Set(['read', 'write', 'edit'])
+const DELEGATE_TOOLS = new Set(['delegate_to_bot', 'assign_tasks'])
+
+function isDelegation(tool: ToolCall): boolean {
+  return DELEGATE_TOOLS.has(tool.name)
+}
+
+function delegationTitle(tool: ToolCall): string {
+  if (tool.name === 'assign_tasks') return 'Bot 任务结果'
+  const bot = tool.params?.bot
+  return typeof bot === 'string' && bot ? `Bot 回复 · ${bot}` : 'Bot 回复'
+}
+
+function delegationNote(tool: ToolCall): string {
+  if (tool.name === 'assign_tasks') {
+    const tasks = tool.params?.tasks
+    return Array.isArray(tasks) ? `${tasks.length} 个任务` : '并行分配'
+  }
+  const task = tool.params?.task
+  return typeof task === 'string' ? truncate(task.replace(/\s+/g, ' '), 70) : '委派任务'
+}
 
 function filePath(tool: ToolCall): string {
   if (!FILE_TOOLS.has(tool.name)) return ''
@@ -80,6 +104,9 @@ function statusText(status: string): string {
           alt="附件"
         />
       </div>
+      <div v-else-if="(turn as { hasImages?: boolean }).hasImages" class="img-placeholder">
+        （贴图）
+      </div>
     </div>
   </div>
 
@@ -99,11 +126,13 @@ function statusText(status: string): string {
         <div class="think-body">{{ block.text || '…' }}</div>
       </details>
 
+      <TodoCard v-if="turn.todos?.length" :todos="turn.todos" />
+
       <details
-        v-for="tool in turn.tools"
+        v-for="tool in visibleTools"
         :key="tool.id"
         class="tool"
-        :class="{ 'file-tool': filePath(tool) }"
+        :class="{ 'file-tool': filePath(tool), 'delegation-tool': isDelegation(tool) }"
         :open="toolOpen[tool.id] ?? tool.status === 'running'"
         @toggle="toggleTool(tool.id, $event)"
       >
@@ -112,12 +141,12 @@ function statusText(status: string): string {
             <Icon :name="filePath(tool) ? 'file' : 'spark'" :size="15" />
           </span>
           <span class="tool-meta">
-            <strong>{{ toolTitle(tool) }}</strong>
-            <span>{{ toolNote(tool) }}</span>
+            <strong>{{ isDelegation(tool) ? delegationTitle(tool) : toolTitle(tool) }}</strong>
+            <span>{{ isDelegation(tool) ? delegationNote(tool) : toolNote(tool) }}</span>
           </span>
           <span class="status" :class="tool.status">{{ statusText(tool.status) }}</span>
         </summary>
-        <pre class="tool-out">{{ tool.output || (tool.status === 'running' ? '等待输出…' : '（无输出）') }}</pre>
+        <pre class="tool-out" :class="{ 'delegation-out': isDelegation(tool) }">{{ tool.output || (tool.status === 'running' ? '等待队友回复…' : '（无输出）') }}</pre>
       </details>
 
       <div v-if="turn.text" class="markdown" :class="{ cursor: busy }" v-html="html" />

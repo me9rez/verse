@@ -11,13 +11,16 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import bootstrap
+import delegation
 import harness
 import thinking
-from botconfig import BotConfig
+from botconfig import BotConfig, BotProfile
 
 log = logging.getLogger("verse-agent-rpc")
 
@@ -37,12 +40,50 @@ RT = Runtime(model=bootstrap.DEFAULT_MODEL_ALIAS)
 
 
 def ensure_agent() -> None:
-    """惰性校验：配置/密钥可用即可（首个 chat 会真正建 Agent，失败 → -32000）。"""
+    """惰性引导：只做 cwd/路径初始化；具体模型/密钥由 agent_for 按 Bot 的覆盖值校验。"""
     # cwd 必须是工作区：文件工具的相对路径都落在 WORKSPACE（init 幂等，重复调用无害）
     bootstrap.init()
-    if not RT.provider:
-        RT.provider = harness.validate_target(bootstrap.CFG, RT.model)
-        RT.effort = thinking.calibrate(bootstrap.CFG, RT.model, RT.effort)
+
+
+def _apply_model_params(agent: Any, model_ref: str, effort: str) -> None:
+    """把模型档位 / 输出预留写进任意 Agent 的请求参数（主 Bot 与子 Bot 共用）。"""
+    provider = harness.resolve_model(bootstrap.CFG, model_ref)[0]
+    effort = thinking.calibrate(bootstrap.CFG, model_ref, effort)
+    params = dict(thinking.run_options(bootstrap.CFG, provider, model_ref, effort) or {})
+    budget = harness.context_budget(bootstrap.CFG["models"].get(model_ref) or {})
+    max_out = int(budget.get("max_output_tokens") or 0)
+    if max_out > 0:
+        pdef = bootstrap.CFG["providers"].get(provider) or {}
+        key = "max_output_tokens" if str(pdef.get("type", "openai")).lower() == "openai_responses" else "max_tokens"
+        params[key] = max_out
+    if params:
+        agent.model.update_config(params=params)
+
+
+def apply_model_params(agent: Any, session: str) -> None:
+    """按会话 Bot 的覆盖值（空 = 全局）应用模型参数。"""
+    cfg = get_bot_config(session)
+    _apply_model_params(agent, cfg.model or RT.model, cfg.effort or RT.effort)
+
+
+async def _run_delegated(profile: BotProfile, task: str) -> str:
+    """跑一次性的队友任务：独立 Agent、不落盘，结束后 shutdown（含 MCP 子进程）。"""
+    sid = f"delegate-{uuid.uuid4().hex[:12]}"
+    model_ref = profile.model or RT.model
+    ws = Path(profile.workspace) if profile.workspace else bootstrap.WORKSPACE
+    _, agent, _, _ = harness.build_agent(
+        bootstrap.CFG, model_ref, ws, bootstrap.HISTORY_DIR, sid,
+        extra_instructions=profile.instructions,
+        skills=profile.skills,
+        mcp_servers=profile.mcp_servers,
+        persist=False,
+    )
+    try:
+        _apply_model_params(agent, model_ref, profile.effort or RT.effort)
+        result = await agent.invoke_async(task)
+        return str(result)
+    finally:
+        agent.shutdown()
 
 
 def agent_for(sid: str):
@@ -51,13 +92,23 @@ def agent_for(sid: str):
     agent = RT.agents.get(sid)
     if agent is None:
         cfg = get_bot_config(sid)
+        extra_tools: list[Any] = []
+        if cfg.is_main:
+            extra_tools = delegation.make_tools(cfg.roster, _run_delegated)
+        model_ref = cfg.model or RT.model
+        ws = Path(cfg.workspace) if cfg.workspace else bootstrap.WORKSPACE
         _, agent, _, pname = harness.build_agent(
-            bootstrap.CFG, RT.model, bootstrap.WORKSPACE, bootstrap.HISTORY_DIR, sid,
+            bootstrap.CFG, model_ref, ws, bootstrap.HISTORY_DIR, sid,
             extra_instructions=cfg.instructions,
             skills=cfg.skills,
-            mcp_servers=cfg.mcp_servers)
+            mcp_servers=cfg.mcp_servers,
+            extra_tools=extra_tools,
+            is_main=cfg.is_main,
+            # 主会话默认挂跨会话记忆（文件库在 backend/memory/）；一次性委托 agent 不挂
+            memory_dir=str(bootstrap.MEMORY_DIR))
         RT.agents[sid] = agent
-        RT.provider = pname
+        if model_ref == RT.model:
+            RT.provider = pname
     return agent
 
 
@@ -85,6 +136,13 @@ def _drop_agent(sid: str) -> None:
         agent.shutdown()
     except Exception:
         log.debug("会话 %s 的 Agent shutdown 失败（忽略）", sid, exc_info=True)
+
+
+def refresh_after_config_write() -> None:
+    """provider/model 配置变更后：重读 TOML + 丢弃所有会话 Agent（懒重建，磁盘历史不受影响）。"""
+    bootstrap.reload_config()
+    for sid in list(RT.agents):
+        _drop_agent(sid)
 
 
 def reset_session(sid: str) -> None:

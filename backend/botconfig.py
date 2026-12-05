@@ -15,6 +15,7 @@ MAX_SKILL_NAME = 64
 MAX_SKILL_DESCRIPTION = 800
 MAX_SKILL_INSTRUCTIONS = 20_000
 MAX_MCP_SERVERS = 20
+MAX_BOTS = 20
 
 SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 MCP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -36,16 +37,36 @@ class SkillSpec:
 
 
 @dataclass(frozen=True)
+class BotProfile:
+    """主 Bot 可调度的队友档案（名字 + 角色 + 模型 + Skills + MCP + 工作区）。"""
+
+    name: str
+    instructions: str
+    skills: tuple[SkillSpec, ...] = ()
+    mcp_servers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    model: str = ""
+    effort: str = ""
+    workspace: str = ""   # 空 = 服务端全局工作区
+
+
+@dataclass(frozen=True)
 class BotConfig:
     """一个 Bot 线程的服务端配置。空配置 = 使用默认 harness 指令。"""
 
     instructions: str = ""
     skills: tuple[SkillSpec, ...] = ()
     mcp_servers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    is_main: bool = False
+    roster: tuple[BotProfile, ...] = ()
+    model: str = ""
+    effort: str = ""
+    workspace: str = ""   # 本 Bot 的默认工作目录；空 = 全局 gateway.workspace
 
     @property
     def configured(self) -> bool:
-        return bool(self.instructions or self.skills or self.mcp_servers)
+        return bool(self.instructions or self.skills or self.mcp_servers
+                    or self.is_main or self.roster or self.model or self.effort
+                    or self.workspace)
 
 
 def _text(raw: Any, field_name: str, *, max_len: int, allow_empty: bool = True) -> str:
@@ -193,9 +214,64 @@ def normalize_mcp_servers(raw: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
-def normalize_config(raw_instructions: Any, raw_skills: Any, raw_mcp: Any) -> BotConfig:
+def normalize_bot_profiles(raw: Any) -> tuple[BotProfile, ...]:
+    """主 Bot 的队友名单（只读调度，不落任何执行状态）。"""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise TypeError("bots 必须是数组")
+    if len(raw) > MAX_BOTS:
+        raise ValueError(f"bots 最多 {MAX_BOTS} 个（收到 {len(raw)}）")
+    out: list[BotProfile] = []
+    seen: set[str] = set()
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise TypeError(f"bots[{i}] 必须是对象")
+        name = _text(item.get("name"), f"bots[{i}].name", max_len=64, allow_empty=False)
+        if name in seen:
+            raise ValueError(f"bots 名字重复：{name}")
+        seen.add(name)
+        out.append(BotProfile(
+            name=name,
+            instructions=normalize_instructions(item.get("instructions", "")),
+            skills=normalize_skills(item.get("skills")),
+            mcp_servers=normalize_mcp_servers(item.get("mcp_servers")),
+            model=normalize_model(item.get("model")),
+            effort=normalize_effort(item.get("effort")),
+            workspace=normalize_workspace(item.get("workspace")),
+        ))
+    return tuple(out)
+
+
+def normalize_model(raw: Any) -> str:
+    return _text(raw, "model", max_len=200)
+
+
+def normalize_effort(raw: Any) -> str:
+    value = _text(raw, "effort", max_len=32).lower()
+    if value and value not in {"low", "medium", "high", "xhigh", "max", "off"}:
+        raise ValueError(f"effort 不支持：{value!r}")
+    return value
+
+
+def normalize_workspace(raw: Any) -> str:
+    """Bot 的默认工作目录（绝对路径；空 = 全局）。存在性在 build_agent 里兜底建目录。"""
+    return _text(raw, "workspace", max_len=500)
+
+
+def normalize_config(raw_instructions: Any, raw_skills: Any, raw_mcp: Any,
+                     is_main: Any = False, raw_bots: Any = None,
+                     raw_model: Any = "", raw_effort: Any = "",
+                     raw_workspace: Any = "") -> BotConfig:
+    if not isinstance(is_main, bool):
+        raise TypeError("is_main 必须是布尔值")
     return BotConfig(
         instructions=normalize_instructions(raw_instructions),
         skills=normalize_skills(raw_skills),
         mcp_servers=normalize_mcp_servers(raw_mcp),
+        is_main=is_main,
+        roster=normalize_bot_profiles(raw_bots) if is_main else (),
+        model=normalize_model(raw_model),
+        effort=normalize_effort(raw_effort),
+        workspace=normalize_workspace(raw_workspace),
     )

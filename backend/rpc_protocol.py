@@ -47,15 +47,25 @@ JSON-RPC 2.0 over WebSocket 协议
      "session":"<sid>","instructions":"<角色指令>",
      "skills":[{"name":"<kebab-case>","description":"<一句话>","instructions":"<markdown>"}],
      "mcp_servers":{"<name>":{"command":"<stdio 命令>","args":[...],"env":{...}}
-                             | {"url":"<http(s) URL>","headers":{...}}}}}
+                             | {"url":"<http(s) URL>","headers":{...}}},
+     "is_main":false,
+     "model":"<模型别名，空=跟随全局>","effort":"low|medium|high|xhigh|max|off|空=跟随全局",
+     "bots":[{"name":"<队友名>","instructions":"<角色>","skills":[...],"mcp_servers":{...},
+              "model":"<模型别名>","effort":"<档位>"}]}}
       → 应答 {"result":{"session","configured":bool,"changed":bool,"length":int,
-                         "skills":int,"mcp_servers":int}}
+                         "skills":int,"mcp_servers":int,"is_main":bool,"bots":int,
+                         "model":str,"effort":str}}
       → 语义：给该会话配置 Bot（桌面端「Bot 人物设定」）。instructions 只追加在固定领域指令之后，
         不覆盖工作区边界/语言规则（≤4000 字）；skills 是内联 Agent Skill（name 必须 kebab-case，
         description ≤800、instructions ≤20000，最多 20 个）；mcp_servers 是标准 mcpServers 配置
         （stdio 的 command/args/env/cwd 或 HTTP 的 url/headers，最多 20 个）。
-        非法结构/超长 → -32602；三者都空 = 清空。有变化时丢弃该会话内存 Agent 并 shutdown
-        （MCP 子进程跟着收掉），下一轮按新配置重建；磁盘历史不受影响。
+        model/effort 是该 Bot 的覆盖值（空 = 跟随全局 model/set、thinking/set）；队友档案
+        也带自己的 model/effort，委派时按队友的配置建 Agent。
+        is_main=true 时该会话额外获得 list_bots / delegate_to_bot / assign_tasks，bots 是
+        可调度的「其他 Bot」档案（最多 20 个，名字不能重复；每个档案复用同一套
+        instructions/skills/mcp_servers 校验）。非法结构/超长 → -32602；全部为空 = 清空。
+        有变化时丢弃该会话内存 Agent 并 shutdown（MCP 子进程跟着收掉），下一轮按新配置重建；
+        磁盘历史不受影响。队友任务是一次性 Agent，不写会话快照。
   {"jsonrpc":"2.0","id":12,"method":"theme/list"}
       → 应答 {"result":{"current":"<生效主题名>","requested":"<配置里写的主题名>",
              "base":"dark"|"light","colors":{<19 个 token → "#rrggbb">},
@@ -72,6 +82,66 @@ JSON-RPC 2.0 over WebSocket 协议
         没找到对应主题文件时按内置名处理，完全认不出 → -32602。
         前端拿到 colors 后重建 palette 并把转写区全量重绘（行样式是渲染时求值的，见 rows.ts）。
   {"jsonrpc":"2.0","id":3,"method":"initialize"} / {"method":"ping"}
+  {"jsonrpc":"2.0","id":16,"method":"provider/set","params":{
+     "name":"<字母/数字/_->","type":"openai|openai_responses","base_url":"<http(s) URL>",
+     "api_key":"<明文，缺省/空/\"***set***\" = 保持现有密钥>"}}
+      → 应答 {"result":{"ok":true,"name","path","providers":[脱敏视图]}}；非法字段 -32602
+      → 语义：新增/更新提供商，只落用户级 config.toml（local.toml 不经此通道修改）；
+        写入后重读配置并丢弃所有会话 Agent（懒重建，磁盘历史不受影响）。
+  {"jsonrpc":"2.0","id":17,"method":"provider/delete","params":{"name":"..."}}
+      → 还有模型引用时 -32602（提示先删模型）；不在用户配置里（local.toml 来源）也 -32602。
+  {"jsonrpc":"2.0","id":22,"method":"provider/models","params":{
+     "name":"<已保存的提供商名>", "base_url"?,"api_key"?}}
+      → 应答 {"result":{"ok":true,"name","models":["<id>",...]}}（OpenAI 兼容 GET {base_url}/models，
+        按 id 去重排序，上限 200）；端点不可达/非 200/非 JSON → -32000。
+      → 语义：拉取提供商可用的模型 id 列表（前端「拉取模型」按钮）。name 提供缺省
+        base_url/api_key（须已保存）；base_url/api_key 显式传入可覆盖（保存前先试端点）。
+        api_key 回显脱敏值 = 用已存密钥。
+  {"jsonrpc":"2.0","id":18,"method":"model/set-config","params":{
+     "alias":"<字母/数字/._:->","provider":"<已存在的 provider 名>","model":"<真实 model id>",
+     "display_name"?,"max_context_size"?,"max_input_size"?,"max_output_size"?,
+     "capabilities"?:["image_in",...],"support_efforts"?:["low|medium|high|xhigh|max",...],
+     "default_effort"?,"off_effort"?,"base_url"?}}
+      → 应答 {"result":{"ok":true,"alias","path","models":[脱敏视图]}}
+      → 语义：新增/更新 [models.<alias>]；数字字段缺省 = 移除该键。
+        capabilities 是显式追加式标签（白名单 image_in，images.py 按它门控图片入参）；
+        support_efforts 是思考档位白名单（low/medium/high/xhigh/max，去重保序）；
+        default_effort 必须在 support_efforts 里；off_effort 是「关闭思考」映射到端点的档位名；
+        以上三个思维字段缺省/空 = 清除。前端编辑入口：设置 → 模型 → 编辑。
+  {"jsonrpc":"2.0","id":19,"method":"model/config-delete","params":{"alias":"..."}}
+      → 是当前 default_model 时 -32602（先切走再删）。
+  {"jsonrpc":"2.0","id":20,"method":"session/messages","params":{"session":"<serverSid>"}}
+      → 应答 {"result":{"ok":true,"sid","turns":[<UI Turn 形状>]}}
+      → 语义：只读解析 history/<sid>.jsonl（strands 快照）为 UI 轮次。
+        文件不存在 → ok+空列表（新会话合法状态）；工具卡恢复为 status=ok。
+  {"jsonrpc":"2.0","id":21,"method":"session/list"}
+      → 应答 {"result":{"ok":true,"sessions":[{id,serverSid,botId,title,createdAt,updatedAt}]}}
+      → 语义：会话元数据存 <history 同级>/sessions.db（SQLite），按 updated_at 倒序。
+        消息内容的事实源是 history 快照（session/messages 按需读取）。
+  {"jsonrpc":"2.0","id":22,"method":"session/save","params":{
+        "id":str,"serverSid"?,"botId"?,"title"?,"createdAt"?,"updatedAt"?}}
+      → 应答 {"result":{"ok":true}}；upsert（INSERT OR REPLACE）。id 缺失 → -32602。
+  {"jsonrpc":"2.0","id":23,"method":"session/delete","params":{"id":"..."}}
+      → 应答 {"result":{"ok":true,"deleted":bool}}（只删元数据，不删快照 jsonl）。
+  {"jsonrpc":"2.0","id":24,"method":"skill/list"}
+      → 应答 {"result":{"ok":true,"skills":[{id,name,description,instructions,path}]}}
+  {"jsonrpc":"2.0","id":25,"method":"skill/save","params":{
+        "id"?,"name":str,"description"?,"instructions":str}}
+      → 应答 {"result":{"ok":true,"id","path","skills":[全表]}}；name 缺失/正文超 256KB → -32602
+  {"jsonrpc":"2.0","id":26,"method":"skill/delete","params":{"id":"..."}}
+      → 应答 {"result":{"ok":true,"deleted":bool,"skills":[全表]}}
+      → 语义：Skills 存 <history 同级>/skills/<id>/SKILL.md，frontmatter
+        （TOML：name/description）+ 正文（= instructions）。id = 文件夹名（slug）。
+  {"jsonrpc":"2.0","id":27,"method":"bots/set","params":{"bots":[<Bot 档案>]}}
+      → 应答 {"result":{"ok":true,"path","bots":[全表]}}；形状/数量校验失败 → -32602。
+      → 语义：Bot 档案数组整包存用户级 config.toml 的 [bots] 表（appdata.toml 已取消）。
+        结构由前端维护，后端只校验数组形状与 id 非空，上限 50。
+  {"jsonrpc":"2.0","id":28,"method":"mcps/set","params":{"mcps":[<MCP 定义>]}}
+      → 应答 {"result":{"ok":true,"path","mcps":[全表]}}；同上，存 [mcps] 表，上限 50。
+  {"jsonrpc":"2.0","id":29,"method":"ui/set","params":{"currentId"?,"model"?,"theme"?}}
+      → 应答 {"result":{"ok":true,"path","ui":{...}}}
+      → 语义：UI 偏好合并进用户级 config.toml 的 [ui] 表；未知字段忽略。
+        密钥类内容不应进 bots/mcps/ui（api_key 走 providers，永不以此通道下发明文）。
 
 服务端 → 客户端（一轮进行中的流式事件，通知，无 id）：
   {"jsonrpc":"2.0","method":"agent/event",
@@ -126,8 +196,12 @@ SERVER_VERSION = "1.0.0"
 # （test_unit_protocol 守着这条不变量——清单撒谎会让客户端误判服务端能力）
 METHODS = ["initialize", "ping", "agent/chat", "agent/cancel", "agent/reset", "agent/compact",
            "model/set", "thinking/get", "thinking/set",
-           "session/configure",
-           "theme/list", "theme/set", "config/get"]
+           "session/configure", "session/messages", "session/list", "session/save", "session/delete",
+           "skill/list", "skill/save", "skill/delete",
+           "bots/set", "mcps/set", "ui/set",
+           "theme/list", "theme/set", "config/get",
+           "provider/set", "provider/delete", "provider/models",
+           "model/set-config", "model/config-delete"]
 
 
 def event(session: str, ev: dict[str, Any]) -> dict[str, Any]:

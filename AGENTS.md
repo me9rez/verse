@@ -76,9 +76,16 @@ rpc_server → server → dispatch → methods_* → {turn, runtime} → harness
 - `instructions`：Bot 角色，只追加在固定领域指令之后（不覆盖工作区边界/语言规则），≤4000 字。
 - `skills`：内联 Agent Skill（name 必须 kebab-case，description ≤800，instructions ≤20000，最多 20）。
 - `mcp_servers`：标准 mcpServers（stdio `command/args/env/cwd` 或 HTTP `url/headers`，最多 20）。
+- `model` / `effort`：该 Bot 的模型与思考档位覆盖，空 = 跟随全局 `model/set` / `thinking/set`；
+  队友档案也带这两个字段，委派时按队友自己的模型/档位建 Agent。
 
 `botconfig.py` 做纯域校验；`runtime.RT.configs` 是唯一写点。配置变化时 shutdown 旧 Agent
 （MCP 子进程一起收掉），下一轮按新配置重建。
+
+`is_main=true` 的 Bot 额外拿到 `list_bots` / `delegate_to_bot` / `assign_tasks` 三个工具；
+`bots` 是「其他 Bot」的档案（名字 + 角色 + Skills + MCP），由桌面端随 `session/configure`
+下发。队友任务走 `runtime._run_delegated`：独立 Agent、`persist=False`、不递归带调度工具，
+结束后 shutdown，不写主会话快照。
 
 ### 工具
 

@@ -5,6 +5,8 @@ import contextlib
 import io
 import json
 
+import pytest
+
 import config as C
 
 
@@ -133,3 +135,90 @@ def test_未知顶层表透传(sandbox):
         cfg, _ = C.load_config(root / "proj")
     assert cfg.get("future_section", {}).get("x") == 1, cfg.get("future_section")
     assert "default_mode" not in C.DEFAULTS, "Plan 模式已删除，配置不再有 default_mode"
+
+
+# ── provider/model 配置写入的纯域测试 ──────────────────────────────
+
+def test_upsert_provider新增与密钥保护(sandbox):
+    with sandbox({}) as _:
+        user = C.upsert_provider({}, "p1", {"type": "openai", "base_url": "https://a", "api_key": "k1"})
+        assert user["providers"]["p1"]["api_key"] == "k1", user["providers"]
+        # 回显脱敏值/空串 = 保持现有密钥
+        user = C.upsert_provider(user, "p1", {"type": "openai", "api_key": C.MASK, "base_url": "https://b"})
+        assert user["providers"]["p1"]["api_key"] == "k1", user["providers"]
+        assert user["providers"]["p1"]["base_url"] == "https://b", user["providers"]
+        assert user["providers"]["p1"]["type"] == "openai", user["providers"]
+
+
+def test_upsert_provider非法字段报ConfigError():
+    with pytest.raises(C.ConfigError):
+        C.upsert_provider({}, "bad name", {})
+    with pytest.raises(C.ConfigError):
+        C.upsert_provider({}, "p", {"type": "grpc"})
+    with pytest.raises(C.ConfigError):
+        C.upsert_provider({}, "p", {"base_url": "ftp://x"})
+
+
+def test_upsert_model引用检查与字段校验(sandbox):
+    import pytest
+    with sandbox({}) as _:
+        eff_providers = {"p1"}
+        user = C.upsert_model({}, "m1", {"provider": "p1", "model": "gpt-x", "max_context_size": "128000"}, eff_providers)
+        assert user["models"]["m1"]["max_context_size"] == 128000, user["models"]
+        with pytest.raises(C.ConfigError):
+            C.upsert_model({}, "m2", {"provider": "ghost", "model": "x"}, eff_providers)
+        with pytest.raises(C.ConfigError):
+            C.upsert_model({}, "m2", {"provider": "p1", "model": ""}, eff_providers)
+
+
+def test_delete_provider引用与不存在拒绝():
+    import pytest
+    user = C.upsert_provider({}, "p1", {"type": "openai"})
+    with pytest.raises(C.ConfigError):
+        C.delete_provider(user, "p1", {"m1": "p1"})   # 还有模型引用
+    with pytest.raises(C.ConfigError):
+        C.delete_provider(user, "ghost", {})           # 不在用户文件里（local.toml 来源）
+    out = C.delete_provider(user, "p1", {})
+    assert "p1" not in out.get("providers", {}), out
+
+
+def test_delete_model_default与不存在拒绝():
+    import pytest
+    user = C.upsert_model({}, "m1", {"provider": "p1", "model": "x"}, {"p1"})
+    with pytest.raises(C.ConfigError):
+        C.delete_model(user, "m1", "m1")               # 是 default_model
+    with pytest.raises(C.ConfigError):
+        C.delete_model(user, "ghost", "")              # 不在用户文件里
+    out = C.delete_model(user, "m1", "other")
+    assert "m1" not in out.get("models", {}), out
+
+
+def test用户文件读写往返(sandbox):
+    with sandbox({}) as _:
+        user = C.upsert_provider({}, "p1", {"type": "openai_responses", "base_url": "https://a", "api_key": "k1"})
+        user = C.upsert_model(user, "p1/m1", {"provider": "p1", "model": "gpt-x", "display_name": "GPT X"}, {"p1"})
+        user["future_section"] = {"keep": 1}
+        path = C.write_user_config(user)
+        reread = C.read_user_config()
+        assert reread["providers"]["p1"]["api_key"] == "k1", reread
+        assert reread["models"]["p1/m1"]["display_name"] == "GPT X", reread
+        assert reread["future_section"]["keep"] == 1, reread
+        assert path.endswith("config.toml"), path
+
+
+
+def test_upsert_model多模态与思考档位():
+    import pytest
+    user = C.upsert_model({}, "m1", {"provider": "p1", "model": "x",
+        "capabilities": ["image_in"], "support_efforts": ["low", "xhigh"],
+        "default_effort": "xhigh", "off_effort": "none"}, {"p1"})
+    m = user["models"]["m1"]
+    assert m["capabilities"] == ["image_in"], m
+    assert m["support_efforts"] == ["low", "xhigh"], m
+    assert m["default_effort"] == "xhigh" and m["off_effort"] == "none", m
+    with pytest.raises(C.ConfigError):
+        C.upsert_model(user, "m1", {"provider": "p1", "model": "x", "capabilities": ["video_in"]}, {"p1"})
+    with pytest.raises(C.ConfigError):
+        C.upsert_model(user, "m1", {"provider": "p1", "model": "x", "support_efforts": ["ultra"]}, {"p1"})
+    with pytest.raises(C.ConfigError):
+        C.upsert_model(user, "m1", {"provider": "p1", "model": "x", "default_effort": "high"}, {"p1"})

@@ -39,9 +39,29 @@ const (
 
 var backendCmd *exec.Cmd
 
+// FolderPicker 暴露给前端（window.mygo.call("FolderPicker.Pick")）：原生文件夹选择对话框。
+// 在浏览器（dev 无外壳）里 window.mygo 不存在，前端自己兜底为手动输入路径。
+type FolderPicker struct{}
+
+func (FolderPicker) Pick() (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:             "选择工作区文件夹",
+		Directory:         true,
+		CreateDirectories: true,
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(paths) == 0 {
+		return "", nil   // 用户取消
+	}
+	return paths[0], nil
+}
+
 func main() {
 	mygo.App.SetName(appName)
 	mygo.App.SetVersion(appVersion)
+	mygo.Bind(FolderPicker{})
 
 	web, err := fs.Sub(distFS, "dist")
 	if err != nil {
@@ -72,9 +92,12 @@ func openWindow(built bool) {
 		Height:          780,
 		MinWidth:        900,
 		MinHeight:       600,
-		TitleBarStyle:   mygo.TitleBarHidden, // 页面自绘标题栏，保留系统窗口按钮
+		TitleBarStyle:   mygo.TitleBarHidden, // 页面自绘标题栏
 		TitleBarHeight:  56,
-		BackgroundColor: "light-dark(#f6f3ec, #0e0e0f)",
+		// 原生 caption 按钮（WebView2 叠加层）样式不可定制 → 藏掉，TopBar 自绘
+		// 最小化/最大化/关闭（window.mygo.window.*），样式跟随应用主题。
+		HideWindowButtons: true,
+		BackgroundColor:   "light-dark(#f6f3ec, #0e0e0f)",
 	}
 	if dev := os.Getenv("MYGO_DEV_URL"); dev != "" {
 		opts.URL = dev

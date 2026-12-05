@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from strands.agent.agent import Agent
 
@@ -76,7 +76,7 @@ def apply(agent: Agent, summary: str) -> tuple[int, int]:
     messages 必须显式 sync_agent 覆盖 snapshot_latest，否则重连后恢复旧历史。
     """
     before = len(agent.messages)
-    agent.messages[:] = [summary_message(summary)]
+    agent.messages[:] = cast(Any, [summary_message(summary)])
     manager = getattr(agent, "_session_manager", None)
     sync = getattr(manager, "sync_agent", None)
     if callable(sync):

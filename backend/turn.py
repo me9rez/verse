@@ -20,10 +20,8 @@ import logging
 from typing import Any
 
 import bootstrap
-import harness
 import images as images_domain
 import runtime
-import thinking
 from rpc_protocol import Conn
 
 log = logging.getLogger("verse-agent-rpc")
@@ -215,31 +213,19 @@ class EventMapper:
             self._usage = usage_view(getattr(invocations[-1], "usage", None))
 
 
-def _apply_model_params(agent: Any) -> None:
-    """把本轮思考档位 / 输出预留写进模型请求参数（等价旧版 run options，下一轮生效）。"""
-    cfg, provider, model_ref = bootstrap.CFG, runtime.RT.provider, runtime.RT.model
-    params = dict(thinking.run_options(cfg, provider, model_ref, runtime.RT.effort) or {})
-    budget = harness.context_budget(cfg["models"].get(model_ref) or {})
-    max_out = int(budget.get("max_output_tokens") or 0)
-    if max_out > 0:
-        pdef = cfg["providers"].get(provider) or {}
-        key = "max_output_tokens" if str(pdef.get("type", "openai")).lower() == "openai_responses" else "max_tokens"
-        params[key] = max_out
-    if params:
-        agent.model.update_config(params=params)
-
-
 async def stream_turn(conn: Conn, session: str, prompt: str,
                       images: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """跑一轮 harness，把 Strands 流事件转成协议事件。返回 result 对象。"""
     agent = runtime.agent_for(session)
-    _apply_model_params(agent)
+    runtime.apply_model_params(agent, session)
 
     async def emit(ev: dict[str, Any]) -> None:
         await conn.event(session, ev)
 
+    bot_cfg = runtime.get_bot_config(session)
+    model_ref = bot_cfg.model or runtime.RT.model
     images_omitted = (len(images)
-                      if images and not images_domain.accepts(bootstrap.CFG, runtime.RT.model) else 0)
+                      if images and not images_domain.accepts(bootstrap.CFG, model_ref) else 0)
     text = prompt
     if images:
         # 多模态：文本 + 图片内容块（Strands ContentBlock），编码交给端点

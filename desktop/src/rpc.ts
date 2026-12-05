@@ -257,12 +257,30 @@ export class RpcClient {
     instructions: string,
     skills: Array<{ name: string; description: string; instructions: string }> = [],
     mcpServers: Record<string, Record<string, unknown>> = {},
+    isMain = false,
+    bots: Array<{
+      name: string
+      instructions: string
+      skills: Array<{ name: string; description: string; instructions: string }>
+      mcp_servers: Record<string, Record<string, unknown>>
+      model?: string
+      effort?: string
+      workspace?: string
+    }> = [],
+    model = '',
+    effort = '',
+    workspace = '',
   ): Promise<void> {
     await this.call('session/configure', {
       session,
       instructions,
       skills,
       mcp_servers: mcpServers,
+      is_main: isMain,
+      bots,
+      model,
+      effort,
+      workspace,
     })
   }
 
@@ -297,5 +315,99 @@ export class RpcClient {
     session: string,
   ): Promise<{ compacted: boolean; message?: string; before?: number; after?: number }> {
     return this.call('agent/compact', { session })
+  }
+
+  async configGet(): Promise<BootPayload> {
+    return this.call('config/get')
+  }
+
+  /** 新增/更新提供商（api_key 留空 = 保持现有密钥，明文只在这一跳出现）。 */
+  async providerSet(p: { name: string; type: string; base_url: string; api_key?: string }): Promise<void> {
+    await this.call('provider/set', p)
+  }
+
+  async providerDelete(name: string): Promise<void> {
+    await this.call('provider/delete', { name })
+  }
+
+  /** 请求提供商端点 GET /models，拉取可用的模型 id 列表（OpenAI 兼容）。 */
+  async providerModels(p: {
+    name?: string
+    base_url?: string
+    api_key?: string
+  }): Promise<{ ok: boolean; name: string; models: string[] }> {
+    return this.call('provider/models', p)
+  }
+
+  /** 新增/更新模型条目 [models.<alias>]（provider 必须已存在）。 */
+  async modelSetConfig(p: {
+    alias: string
+    provider: string
+    model: string
+    display_name?: string
+    max_context_size?: number | null
+    max_output_size?: number | null
+    capabilities?: string[]
+    support_efforts?: string[]
+    default_effort?: string
+    off_effort?: string
+  }): Promise<void> {
+    await this.call('model/set-config', p)
+  }
+
+  async modelConfigDelete(alias: string): Promise<void> {
+    await this.call('model/config-delete', { alias })
+  }
+
+  /** 只读解析会话快照 → UI 轮次（消息内容的事实源在后端 history jsonl）。 */
+  async sessionMessages(sid: string): Promise<{ ok: boolean; sid: string; turns: Array<Record<string, unknown>> }> {
+    return this.call('session/messages', { session: sid })
+  }
+
+  /** 会话元数据 → SQLite（sessions.db）。 */
+  async sessionList(): Promise<{ ok: boolean; sessions: Array<Record<string, unknown>> }> {
+    return this.call('session/list')
+  }
+
+  async sessionSave(p: {
+    id: string
+    serverSid?: string
+    botId?: string
+    title?: string
+    createdAt?: number
+    updatedAt?: number
+  }): Promise<{ ok: boolean }> {
+    return this.call('session/save', p)
+  }
+
+  async sessionDelete(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+    return this.call('session/delete', { id })
+  }
+
+  /** 应用配置 → 用户级 config.toml（appdata.toml 已取消）。 */
+  async botsSet(bots: Array<Record<string, unknown>>): Promise<{ ok: boolean; bots: Array<Record<string, unknown>> }> {
+    return this.call('bots/set', { bots })
+  }
+
+  async mcpsSet(mcps: Array<Record<string, unknown>>): Promise<{ ok: boolean; mcps: Array<Record<string, unknown>> }> {
+    return this.call('mcps/set', { mcps })
+  }
+
+  async uiSet(p: { currentId?: string; model?: string; theme?: string }): Promise<{ ok: boolean }> {
+    return this.call('ui/set', p)
+  }
+
+  /** Skills 存后端 skills/<id>/SKILL.md（Claude Code 风格）。 */
+  async skillList(): Promise<{ ok: boolean; skills: Array<Record<string, unknown>> }> {
+    return this.call('skill/list')
+  }
+
+  async skillSave(p: { id?: string; name: string; description: string; instructions: string }):
+    Promise<{ ok: boolean; id: string; skills: Array<Record<string, unknown>> }> {
+    return this.call('skill/save', p)
+  }
+
+  async skillDelete(id: string): Promise<{ ok: boolean; deleted: boolean; skills: Array<Record<string, unknown>> }> {
+    return this.call('skill/delete', { id })
   }
 }

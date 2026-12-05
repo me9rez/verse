@@ -82,7 +82,7 @@ routines / approvals / connectors），截图则展示了它们在界面里的�
 
 | Grok Bot 能力 | 现状 | 要补什么 |
 |---|---|---|
-| 多 Bot 同一线程协作 | 一个线程一个 Bot | 后端要支持多 Agent / 路由与交接；前端线程模型要从 `Session` 升级为 `Thread{bots[]}` |
+| 多 Bot 同一线程协作 | **主 Bot 调度已支持**：`list_bots` / `delegate_to_bot` / `assign_tasks`，队友独立跑子任务 | 仍缺「同一线程内多 Bot 交接」；前端模型仍是 `Session` 单 Bot，队友不共享主会话快照 |
 | Routines（每天 8 点跑） | 无 | 需要真正的调度器与后台执行（`background_tasks` 目前是关的），不能只做 UI |
 | 常驻 / 关掉电脑也继续跑 | 无 | 需要后台任务队列、持久化运行状态、通知；当前 RPC 是「一轮一连接」 |
 | Bot 级 Skills / MCP | **已支持**：内联 Skills + stdio/HTTP MCP，按 Bot 隔离 | 继续补：MCP 工具审批、连接器健康检查、密钥托管 |

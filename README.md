@@ -15,6 +15,14 @@ Verse 是一个 **Grok Bot 式**的桌面 AI 队友工作台：多个常驻 Bot�
 - **直接执行**：没有 Plan / Execute 切换；Bot 直接动手，需要澄清时在对话里问，不再有「批准并执行」按钮。
 - **完整工具链**：`shell`、`read`、`write`、`edit`、`web_fetch`、`web_search`（Exa）、
   `programmatic_tool_caller`、`subagent`，以及 `todo_write`；配了 Skills 还会有 `skills` 工具。
+- **主 Bot 调度**：主 Bot 可以列出其他 Bot，把单个任务委派给某个队友，或并行分配多个任务；
+  队友按自己的角色、Skills 和 MCP 独立执行。流程是「`delegate_to_bot` 工具调用 → 队友一次性
+  Agent 返回最终文本 → 文本作为工具结果回到主 Bot」，主 Bot 再总结给用户；桌面上会显示成
+  「Bot 回复」工具卡，展开即可看到原文。
+- **Todo 清单**：`todo_write` 会渲染成会话内的可折叠任务卡，显示完成进度、
+  当前进行项和每项状态；重开应用后从快照恢复。
+- **Bot 级模型 / 思考**：每个 Bot 可单独选择模型和思考等级（空 = 跟随设置页全局）；
+  委派给队友时也按队友自己的模型/档位执行。
 - **Bot 级 Skills**：每个 Bot 可配内联能力包（name / description / instructions），模型按需加载。
 - **Bot 级 MCP**：stdio（command/args/env/cwd）或 HTTP（url/headers），工具名自动带 `<server>_` 前缀。
 - **富卡片**：`read/write/edit` 渲染成文件卡（路径、行数、状态、可展开输出）；工具调用有独立状态。

@@ -8,3 +8,8 @@ node_modules/
 
 # 项目级 TOML 配置（机器本地，含端点/路径）
 .verse/
+
+# 运行时数据（不进版本库）
+backend/sessions.db
+backend/memory/
+

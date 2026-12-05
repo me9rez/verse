@@ -140,7 +140,9 @@ agent = create_harness(
   ],
   "mcp_servers": {
     "fs": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/work"]}
-  }
+  },
+  "model": "fast/model",
+  "effort": "high"
 }
 ```
 
@@ -148,6 +150,32 @@ agent = create_harness(
 - `runtime.RT.configs` 按 sid 保存 `BotConfig`；相同配置不重建，变化时丢弃 Agent。
 - `instructions` 只追加在固定领域指令之后，不能覆盖工作区边界与语言规则。
 - Skills 只接受内联内容（不读客户端路径）；MCP 用标准 `mcpServers` 形状。
+- `model` / `effort` 是 Bot 覆盖值（空 = 全局）；`agent_for` 用 Bot 的模型建 Agent，
+  `turn` 每轮按 Bot 的模型/档位写请求参数；委派时队友也用自己的 model/effort。
+- `is_main=true` 时额外注入 `list_bots` / `delegate_to_bot` / `assign_tasks`，`bots` 是其他
+  Bot 的档案；队友任务由 `runtime._run_delegated` 建一次性 Agent（`persist=False`），不递归
+  带调度工具，结束后 shutdown。
+- `todo_write` 的结构化 `todos` 不进通用工具卡：实时由 `tool_start.params` 写入
+  `Turn.todos`；历史由 `snapshot.load_turns` 从函数调用参数恢复，前端用 `TodoCard` 渲染。
+
+主 Bot 的委派不是同一线程里的多 Agent，而是「主 Bot 发起子任务 → 队友独立跑 → 结果返回」；
+队友历史不写主会话快照，避免把两个上下文混在一起。
+
+队友回复的接收链路：
+
+```
+delegate_to_bot(bot, task)              # 主 Agent 的工具调用
+  → delegation.make_tools 的 runner
+  → runtime._run_delegated(profile, task)
+  → agent.invoke_async(task)            # 队友 Agent，persist=False
+  → str(AgentResult)                    # 队友最终文本
+  → 作为 toolResult 回给主 Agent
+  → 主 Agent 继续生成最终回答
+  → 前端 tool_start/tool_line/tool_end → 「Bot 回复」卡
+```
+
+目前队友的中间 thinking/tool 事件不会转发到主线程；主 Bot 只收到最终文本，避免上下文膨胀。
+`assign_tasks` 用 `asyncio.gather` 并行跑多个队友，把各自结果拼成一段返回。
 
 ## 8. 配置
 

@@ -78,6 +78,9 @@ pnpm desktop:build      # → desktop/build/verse-desktop.exe
 
 ## Bot 的 Skills / MCP
 
+- **主 Bot**：Bot 编辑弹窗里勾「设为主 Bot」，它就能 `list_bots` / `delegate_to_bot` /
+  `assign_tasks` 调度其他 Bot；其他 Bot 的档案（角色、模型、思考档位、Skills、MCP）会一起下发给后端。
+- **模型 / 思考档位**：Bot 编辑弹窗里可单独选模型和思考等级；空值跟随设置页全局。
 - **Skills**：在 Bot 编辑弹窗里填 `name`（kebab-case）、描述、Instructions（markdown）。
   后端转成内联 `AgentSkill`，模型先看元数据，需要时用 `skills` 工具加载完整内容。
 - **MCP**：stdio（`command` + 参数 + env + cwd）或 HTTP（`url` + headers）。后端交给

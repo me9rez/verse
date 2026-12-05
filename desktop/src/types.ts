@@ -16,6 +16,14 @@ export type ToolCall = {
 
 export type ThinkingBlock = { text: string; done: boolean }
 
+export type TodoStatus = 'pending' | 'in_progress' | 'completed'
+
+export type TodoItem = {
+  content: string
+  activeForm?: string
+  status: TodoStatus
+}
+
 export type TurnRole = 'user' | 'assistant' | 'system'
 
 export type Turn = {
@@ -25,6 +33,8 @@ export type Turn = {
   images?: RawImage[]
   thinking: ThinkingBlock[]
   tools: ToolCall[]
+  /** 最近一次 todo_write 的结构化任务清单 */
+  todos?: TodoItem[]
   error?: string
   at: number
   /** 正在流式输出（仅 assistant） */
@@ -67,6 +77,10 @@ export type ConfigView = {
   gateway: { host: string; port: number; workspace: string; history: string; log_level: string }
   providers: Array<{ name: string; type: string; base_url: string; api_key: string }>
   models: ModelEntry[]
+  /** 应用配置（appdata.toml 已取消，存用户级 config.toml） */
+  bots?: Array<Record<string, unknown>>
+  mcps?: Array<Record<string, unknown>>
+  ui?: { currentId?: string; model?: string; theme?: string }
 }
 
 export type BootPayload = { config: ConfigView; sources: string[] }

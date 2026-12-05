@@ -55,3 +55,39 @@ def test_normalize_config_空配置() -> None:
     cfg = botconfig.normalize_config("", None, None)
     assert cfg.configured is False
     assert cfg.skills == () and cfg.mcp_servers == {}
+    assert cfg.is_main is False and cfg.roster == ()
+
+
+def test_主Bot名单归一化() -> None:
+    cfg = botconfig.normalize_config("主角色", None, None, True, [
+        {"name": "Builder", "instructions": "写代码", "model": "fast/model", "effort": "high",
+         "skills": [{"name": "code", "description": "", "instructions": "先读文件"}]},
+        {"name": "Reviewer", "instructions": "审查"},
+    ], "main/model", "low")
+    assert cfg.is_main is True
+    assert cfg.model == "main/model" and cfg.effort == "low"
+    assert [p.name for p in cfg.roster] == ["Builder", "Reviewer"]
+    assert cfg.roster[0].skills[0].name == "code"
+    assert cfg.roster[0].model == "fast/model" and cfg.roster[0].effort == "high"
+    assert cfg.configured is True
+
+    # 非主 Bot 即使带了队友名单也不保存，避免无意义地触发 Agent 重建
+    member = botconfig.normalize_config("", None, None, False, [{"name": "Builder"}])
+    assert member.roster == ()
+    assert member.configured is False
+
+
+def test_每Bot模型与思考等级校验() -> None:
+    cfg = botconfig.normalize_config("", None, None, False, None, "a/model", "off")
+    assert cfg.model == "a/model" and cfg.effort == "off"
+    with pytest.raises(ValueError, match="effort"):
+        botconfig.normalize_config("", None, None, False, None, "", "turbo")
+
+
+def test_主Bot名单校验() -> None:
+    with pytest.raises(TypeError, match="is_main"):
+        botconfig.normalize_config("", None, None, "yes", [])
+    with pytest.raises(ValueError, match="重复"):
+        botconfig.normalize_config("", None, None, True, [{"name": "A"}, {"name": "A"}])
+    with pytest.raises(TypeError, match="数组"):
+        botconfig.normalize_config("", None, None, True, {"name": "A"})

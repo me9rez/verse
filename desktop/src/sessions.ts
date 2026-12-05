@@ -1,4 +1,4 @@
-/** 会话的本地持久化（localStorage）+ 纯函数（标题、id、裁剪），可在 Node 里直测。 */
+/** 会话纯函数（标题、id、裁剪）+ 旧版 localStorage 持久化（已不再被 state 调用，保留纯函数供测试）。 */
 import { DEFAULT_BOT_ID } from './bots'
 import type { Session, Turn } from './types'
 

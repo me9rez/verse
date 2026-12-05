@@ -45,6 +45,32 @@ def test_超长指令被拒() -> None:
     assert "过长" in conn.fails[0][2]
 
 
+def test_主Bot保存队友名单() -> None:
+    sid = "cfg-main"
+    runtime.RT.configs.pop(sid, None)
+    try:
+        conn = call({
+            "session": sid,
+            "instructions": "你是 Chief of staff。",
+            "is_main": True,
+            "model": "main/model",
+            "effort": "low",
+            "bots": [
+                {"name": "Builder", "instructions": "负责改代码", "model": "fast/model", "effort": "high"},
+                {"name": "Reviewer", "instructions": "负责审查"},
+            ],
+        })
+        result = conn.replies[0][1]
+        assert result["is_main"] is True and result["bots"] == 2
+        assert result["model"] == "main/model" and result["effort"] == "low"
+        cfg = runtime.RT.configs[sid]
+        assert [p.name for p in cfg.roster] == ["Builder", "Reviewer"]
+        assert cfg.roster[0].model == "fast/model" and cfg.roster[0].effort == "high"
+    finally:
+        runtime.RT.configs.pop(sid, None)
+        runtime.RT.agents.pop(sid, None)
+
+
 def test_写入后丢弃该会话Agent_同值不重复重建() -> None:
     sid = "cfg-3"
     runtime.RT.configs.pop(sid, None)

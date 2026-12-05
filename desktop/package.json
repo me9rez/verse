@@ -11,9 +11,11 @@
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run",
     "app": "pnpm build && go run .",
-    "app:build": "pnpm build && go build -trimpath -o build/verse-desktop.exe ."
+    "app:build": "mygo build",
+    "app:dev": "mygo dev"
   },
   "dependencies": {
+    "@tanstack/vue-virtual": "^3.13.58",
     "vue": "^3.5.47"
   },
   "devDependencies": {
@@ -21,6 +23,7 @@
     "@fontsource-variable/noto-sans-sc": "^5.3.1",
     "@fontsource-variable/schibsted-grotesk": "^5.3.0",
     "@vitejs/plugin-vue": "^6.1.1",
+    "mygo-cli": "^0.11.1",
     "typescript": "~5.9.3",
     "vite": "^8.4.1",
     "vitest": "^5.1.2",

@@ -10,6 +10,7 @@ init() 幂等，rpc_server 启动时调一次；runtime.ensure_agent() 也会兜
 """
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from pathlib import Path
@@ -26,6 +27,8 @@ HOST = str(GW.get("host", "127.0.0.1"))
 PORT = int(GW.get("port", 8765))
 WORKSPACE = Path(GW["workspace"]) if GW.get("workspace") else REPO_ROOT / ".agent-sandbox"
 HISTORY_DIR = Path(GW["history"]) if GW.get("history") else HERE / "history"
+# 跨会话记忆库（strands MemoryManager 的 FileMemoryStore）：与 history 同级，见 harness.build_agent
+MEMORY_DIR = HERE / "memory"
 
 DEFAULT_MODEL_ALIAS = str(CFG.get("default_model", ""))
 
@@ -39,12 +42,13 @@ def init() -> None:
 
     cwd 必须是 WORKSPACE：工具的文件/命令落在工作区，与历史文件分开。
     """
-    global _initialized, WORKSPACE, HISTORY_DIR
+    global _initialized, WORKSPACE, HISTORY_DIR, MEMORY_DIR
     if _initialized:
         return
     WORKSPACE.mkdir(parents=True, exist_ok=True)
     HISTORY_DIR.mkdir(parents=True, exist_ok=True)
-    WORKSPACE, HISTORY_DIR = WORKSPACE.resolve(), HISTORY_DIR.resolve()
+    MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+    WORKSPACE, HISTORY_DIR, MEMORY_DIR = WORKSPACE.resolve(), HISTORY_DIR.resolve(), MEMORY_DIR.resolve()
     GW["workspace"], GW["history"] = str(WORKSPACE), str(HISTORY_DIR)  # config/get 展示解析后路径
     os.chdir(WORKSPACE)
 
@@ -53,3 +57,12 @@ def init() -> None:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     _initialized = True
+
+
+def reload_config() -> None:
+    """重读 TOML（provider/model 配置变更后调用）：只换 CFG/CFG_FILES，gateway 用运行期已解析的值。"""
+    global CFG, CFG_FILES
+    fresh, CFG_FILES = load_config(REPO_ROOT)
+    # init() 把解析后的绝对路径写回了 GW；重载后保留这些值，别让 config/get 退回 toml 原文
+    fresh["gateway"] = copy.deepcopy(GW)
+    CFG = fresh
