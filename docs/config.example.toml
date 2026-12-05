@@ -4,7 +4,7 @@
 # 字段名一律 snake_case；别名含 . 或 : 时表键加引号。
 
 default_model = "wb2api/cn:hy3"    # 必须是 [models] 里的别名
-default_mode  = "plan"             # plan | execute —— 新会话默认 harness 模式
+default_mode  = "plan"             # plan | execute —— 新会话默认模式（每轮以指令注入）
 
 [gateway]
 host = "127.0.0.1"     # 改 0.0.0.0 前先想清楚安全边界

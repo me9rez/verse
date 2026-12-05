@@ -15,7 +15,8 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 # 纯域（无进程副作用）与引导域（只有调用 init() 才动文件系统/cwd）
-PURE_MODULES = "rpc_protocol, images, thinking, harness, bootstrap, runtime, turn, dispatch, server"
+PURE_MODULES = ("rpc_protocol, images, thinking, modes, projection, sandbox, harness, "
+                "bootstrap, runtime, turn, dispatch, server")
 
 
 def _run(code: str, cwd: Path) -> str:

@@ -1,8 +1,8 @@
-"""会话模式域的方法实现 —— mode/get · mode/set（harness 的 plan/execute，按会话隔离）。
+"""会话模式域的方法实现 —— mode/get · mode/set（plan/execute，按会话隔离）。
 
-模式是指令级切换（AgentModeProvider，state["agent_mode"]），下一轮生效；
-changed=true 时框架自动往下一轮注入 [Mode changed] 通知，同值切换不重发通知。
-依赖服务端会话对象复用（runtime.RT.sessions），进程重启后回到默认。
+模式现在是指令级切换（Strands harness 没有 AgentModeProvider）：值存在 runtime.RT.modes，
+下一轮由 turn 往用户消息前注入一段模式指令；changed=true 时那一轮额外带 [Mode changed]。
+依赖服务端会话状态复用（runtime.RT），进程重启后回到 config 的 default_mode。
 """
 from __future__ import annotations
 
@@ -24,8 +24,7 @@ async def h_mode_get(conn: Conn, rid: Any, params: dict) -> None:
     except ConfigError as e:
         await conn.fail(rid, rpc_protocol.RUN_FAILED, str(e))
         return
-    sess = runtime.session_for(sid)
-    await conn.reply(rid, {"session": sid, "mode": runtime.get_mode(sess)})
+    await conn.reply(rid, {"session": sid, "mode": runtime.get_mode(sid)})
 
 
 async def h_mode_set(conn: Conn, rid: Any, params: dict) -> None:
@@ -40,15 +39,14 @@ async def h_mode_set(conn: Conn, rid: Any, params: dict) -> None:
     except ConfigError as e:
         await conn.fail(rid, rpc_protocol.RUN_FAILED, str(e))
         return
-    sess = runtime.session_for(sid)
-    previous = runtime.get_mode(sess)
+    previous = runtime.get_mode(sid)
     if mode == previous:
-        # 同值不重发通知：set_agent_mode(notify) 会往下一轮注入 Mode changed 消息
+        # 同值不重发通知（旧版 set_agent_mode(notify) 的语义）
         await conn.reply(rid, {"session": sid, "mode": mode, "previous": previous,
                                "changed": False, "notify": False})
         return
     try:
-        runtime.set_mode(sess, mode)     # 非法值抛 ValueError → -32602
+        runtime.set_mode(sid, mode)     # 非法值抛 ValueError → -32602
     except ValueError as exc:
         await conn.fail(rid, rpc_protocol.INVALID_PARAMS, f"非法 mode: {exc}")
         return

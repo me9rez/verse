@@ -4,7 +4,7 @@
  * 这是 AgentSession 接缝的 agent 后端实现（唯一）：
  *   mock.ts   —— 本地剧本（离线测试夹具，非 agent 后端）
  *   rpc.ts    —— 把整轮对话交给远端 harness（本文件），工具/计划/历史都在服务端。
- *     原 liveSession / aiSdkSession 已删除：agent 能力统一在 py 后端用 Agent Framework 开发。
+ *     原 liveSession / aiSdkSession 已删除：agent 能力统一在 py 后端用 Strands Harness SDK 开发。
  *
  * 协议（与 rpc_server.py 的 docstring 一致）：
  *   请求  {jsonrpc:"2.0", id, method:"agent/chat", params:{session, prompt}}
@@ -14,7 +14,7 @@
  *         —— 事件语义与 TurnSink 一一对应，这里只做透传映射。
  *   结束  同 id 的 result（成功）或 error（失败/取消）收尾，一轮一个终态。
  *
- * 会话历史在服务端 FileHistoryProvider（每 session 一个 JSONL）；
+ * 会话历史在服务端（Strands 快照，每 session 一份）；
  * snapshot() 只存服务端 session id，恢复时拿它接回同一份磁盘历史。
  */
 import type { AgentSession, RawImage, ThinkingInfo, ToolStep, TurnContext } from './seam.ts'
@@ -217,7 +217,7 @@ export function createRpcSession(opts: RpcOptions = {}): AgentSession {
     id: 'rpc',
     kind: 'rpc',
     label: `rpc · ${label}`,
-    /** 多轮上下文在服务端（FileHistoryProvider 磁盘 JSONL），客户端只带走服务端 id */
+    /** 多轮上下文在服务端（Strands 磁盘快照），客户端只带走服务端 id */
     snapshot(): unknown {
       return { sid: serverSid }
     },

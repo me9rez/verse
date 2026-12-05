@@ -1,4 +1,4 @@
-"""装配域离线单测：模型 ref 解析 + 压缩预算换算（不建 client、不碰网络）。"""
+"""装配域离线单测：模型 ref 解析 + 上下文预算换算（不建 client、不碰网络）。"""
 from __future__ import annotations
 
 import pytest
@@ -31,14 +31,14 @@ def test_配置缺失报中文错():
     assert "ghost" in str(e2.value)
 
 
-def test_压缩预算():
-    assert harness.compaction_kwargs({}) == {}, "不配 max_context_size = 完全不启用压缩"
-    assert harness.compaction_kwargs({"max_context_size": 100_000}) == {
-        "max_context_window_tokens": 100_000,
+def test_上下文预算():
+    assert harness.context_budget({}) == {}, "不配 max_context_size = 完全不启用上下文管理"
+    assert harness.context_budget({"max_context_size": 100_000}) == {
+        "context_window": 100_000,
         "max_output_tokens": harness.DEFAULT_MAX_OUTPUT_TOKENS}, "只配窗口 → 输出用默认预留"
-    assert harness.compaction_kwargs(
+    assert harness.context_budget(
         {"max_context_size": 200_000, "max_input_size": 120_000, "max_output_size": 8_000}) == {
-        "max_context_window_tokens": 128_000, "max_output_tokens": 8_000}, \
-        "三件套：window = min(ctx, in + out) 让 input_budget = min(in, ctx - out)"
-    assert harness.compaction_kwargs({"max_context_size": 0, "max_input_size": 1_000}) == {}, \
-        "窗口为 0/负数 = 不启用（不拿 max_input_size 单独触发压缩）"
+        "context_window": 128_000, "max_output_tokens": 8_000}, \
+        "三件套：window = min(ctx, in + out) 让输入预算 = min(in, ctx - out)"
+    assert harness.context_budget({"max_context_size": 0, "max_input_size": 1_000}) == {}, \
+        "窗口为 0/负数 = 不启用（不拿 max_input_size 单独触发）"

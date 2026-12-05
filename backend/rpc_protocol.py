@@ -13,14 +13,14 @@ JSON-RPC 2.0 over WebSocket 协议
       多模态输入（≤4 张、单图 base64 ≤12MB）。会话存储的是原始图片（唯一事实源）；
       当前模型 capabilities 未声明 image_in 时，请求发出前把图片投影为确定性文本占位符
       （projection.py，逐字节稳定以保前缀缓存），result 附 images_omitted=N。
-      图片经 Content.from_data 与文本合成一条 user Message 进 harness。
+      图片经 Strands 内容块（{"image": {"format", "source": {"bytes"}}}）与文本合成一条 user 消息进 harness。
   {"jsonrpc":"2.0","id":9,"method":"agent/cancel","params":{"session":"<sid>"}}
       → 应答 {"result":{"cancelled":true|false}}；被取消那轮的 chat 请求另收 -32001 终态
   {"jsonrpc":"2.0","id":2,"method":"agent/reset","params":{"session":"<sid>"}}
   {"jsonrpc":"2.0","id":7,"method":"model/set","params":{"model":"<模型 id>"}}
       → 应答 {"result":{"model":"<新 id>","provider":...,"rebuilt":true}}
-      → 语义：切服务端默认模型 = 重建 chat client + harness agent（全局生效，
-        影响后续所有轮次）；plan/todos 随 harness 重建重置，磁盘历史不受影响。
+      → 语义：切服务端默认模型 = 校验新模型 + 丢弃内存里的会话 Agent（全局生效，
+        影响后续所有轮次；下次访问按新模型重建，磁盘历史不受影响）。
         有轮次在跑时拒绝（-32003）；空 model → -32602。
         initialize.result.model 是当前 model 的权威回显，客户端据此显示。
   {"jsonrpc":"2.0","id":4,"method":"config/get"}
@@ -35,17 +35,17 @@ JSON-RPC 2.0 over WebSocket 协议
   {"jsonrpc":"2.0","id":11,"method":"thinking/set","params":{"effort":"<档位>"}}
       → 应答 {"result":{"effort":"<生效档位>"}}；空参数/不在 support_efforts → -32602。
       → 语义：思考强度（Kimi [models.*].support_efforts/default_effort/off_effort），全局状态，
-        下一轮 chat 生效；与 model/set 不同——不重建 harness，plan/todos 不受影响。
+        下一轮 chat 生效；与 model/set 不同——不重建 harness，会话历史与 Agent 不受影响。
         "off" 映射到模型的 off_effort（没配则发端点通用的 "none"）；EFFORT 空 = 不发思考参数。
   {"jsonrpc":"2.0","id":8,"method":"mode/get","params":{"session":"<sid>"}}
       → 应答 {"result":{"session":"<sid>","mode":"plan"|"execute"}}
   {"jsonrpc":"2.0","id":9,"method":"mode/set","params":{"session":"<sid>","mode":"plan"|"execute"}}
       → 应答 {"result":{"session","mode","previous","changed","notify"}}
-      → 语义：harness 的 plan/execute 模式，按会话隔离（AgentModeProvider，state["agent_mode"]，
-        默认 plan）。plan = 规划/澄清/求批准，execute = 动手执行——指令级切换，
-        下一轮生效；changed=true 时框架自动往下一轮注入 [Mode changed] 通知。
+      → 语义：plan/execute 模式，按会话隔离，默认取 config 的 default_mode。
+        plan = 规划/澄清/求批准，execute = 动手执行——指令级切换，下一轮把模式指令
+        注入用户消息；changed=true 时那一轮额外带 [Mode changed] 提示。
         同值切换 changed=false 且不发通知；非法 mode → -32602；空参数 → -32602。
-        依赖服务端会话对象复用（runtime.RT.sessions）；进程重启后模式回到默认。
+        依赖服务端会话状态复用（runtime.RT.modes）；进程重启后模式回到默认。
   {"jsonrpc":"2.0","id":12,"method":"theme/list"}
       → 应答 {"result":{"current":"<生效主题名>","requested":"<配置里写的主题名>",
              "base":"dark"|"light","colors":{<19 个 token → "#rrggbb">},

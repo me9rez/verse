@@ -49,9 +49,10 @@ def test_工具事件齐且有序并拿到result(live_server):
         async with websockets.connect(RPC_URL, max_size=4 * 1024 * 1024) as ws:
             rpc = Rpc(ws)
             sid = new_sid("tool")
+            await rpc.call("mode/set", {"session": sid, "mode": "execute"})   # 默认 plan 不许动文件
             r = await rpc.call(
                 "agent/chat",
-                {"session": sid, "prompt": "用你的 todo 工具记一个 2 步学习计划（标题用中文），不要问确认。"},
+                {"session": sid, "prompt": "用 write 工具在当前工作区写一个 note.md，内容写 hello，不要问确认。"},
                 timeout=240,
             )
             ev = rpc.drain()

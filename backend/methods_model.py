@@ -1,8 +1,8 @@
 """模型与思考档位域的方法实现 —— model/set · thinking/get · thinking/set。
 
 两者的语义差别就是本域的分界：
-  - model/set 全局重建 harness（plan/todos/mode 重置，磁盘历史保留），有轮次在跑时拒绝；
-  - thinking/set 只改运行时档位，下一轮 run options 注入，**不重建 harness**。
+  - model/set 丢弃内存里的会话 Agent（下次访问按新模型重建；磁盘历史保留），有轮次在跑时拒绝；
+  - thinking/set 只改运行时档位，下一轮请求参数注入，**不重建 harness**。
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ async def h_model_set(conn: Conn, rid: Any, params: dict) -> None:
     except ConfigError as e:
         await conn.fail(rid, rpc_protocol.RUN_FAILED, str(e))
         return
-    log.info("model 切换为 %s（harness 已重建，plan/todos/mode 重置，磁盘历史保留）", runtime.RT.model)
+    log.info("model 切换为 %s（会话 Agent 已丢弃，下次访问按新模型重建，磁盘历史保留）", runtime.RT.model)
     await conn.reply(rid, {"model": runtime.RT.model, "provider": pname, "rebuilt": True})
 
 

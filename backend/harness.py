@@ -1,24 +1,39 @@
-"""harness 装配域 —— 模型 ref 解析、上下文压缩预算、chat client + harness agent 构造。
+"""harness 装配域 —— 模型 ref 解析、上下文预算、Strands 模型 + harness agent 构造。
 
-全部是「收参数不读全局」的函数：cfg / workspace / history_dir 由调用方（runtime）传入，
+全部是「收参数不读全局」的函数：cfg / workspace / history_dir / session_id 由调用方（runtime）传入，
 这样纯逻辑（模型解析、预算换算）能离线断言，也让「装配用了哪些路径」在调用点一眼可见。
+
+底座从 Microsoft Agent Framework 换成了 Strands Harness SDK（`strands_harness.create_harness`，
+返回一个普通 `strands.Agent`）：
+  - 会话按 session 一个 Agent，`SnapshotSessionManager` 落盘到 HISTORY_DIR，构造时自动恢复；
+  - 工具只装配 read/write/edit（与旧版一致：没有 shell、没有 web），全部锁在 WorkspaceSandbox；
+  - 记忆 / skills / environment 注入 / 后台任务 / 服务端缓存一律关掉：本仓库的 agent 是
+    「终端里干活的编码 agent」，这些默认增强会引入额外的文件事实源与每轮 token 成本。
 """
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
-from agent_framework import (
-    FileHistoryProvider,
-    FileSystemAgentFileStore,
-    create_harness_agent,
-)
+from strands.agent.agent import Agent
+from strands.models import ModelInfo, ModelLimits
+from strands.session import SnapshotSessionManager
+from strands.storage import LocalFileStorage
+from strands_harness import create_harness
 
 from config import ConfigError, resolve_provider_key
 from images import accepts as model_accepts_images
-from projection import ProjectedOpenAIChatClient, make_chat_preparer
+from projection import ProjectedOpenAIModel, ProjectedOpenAIResponsesModel
+from sandbox import WorkspaceSandbox
 
 DEFAULT_MAX_OUTPUT_TOKENS = 16_384   # max_context_size 配了但 max_output_size 没配时的输出预留
+
+# harness 系统提示之后的领域块：工作区绝对路径必须告诉模型（文件工具只收绝对路径），语言跟随用户
+INSTRUCTIONS = (
+    "你是 Verse 终端里的编码 agent。工作区绝对路径：{workspace}。"
+    "文件工具 read/write/edit 只接受绝对路径，请以工作区路径为前缀，且只能访问工作区内的路径。"
+    "回答跟随用户使用的语言（用户写中文就用中文）。"
+)
 
 
 def resolve_model(cfg: dict[str, Any], model_ref: str) -> tuple[str, str, dict, dict]:
@@ -41,12 +56,12 @@ def resolve_model(cfg: dict[str, Any], model_ref: str) -> tuple[str, str, dict, 
     return pname, raw, pdef, mdef
 
 
-def compaction_kwargs(mdef: dict[str, Any]) -> dict[str, Any]:
-    """Kimi 同款上下文三件套 → harness 压缩预算（ContextWindowCompactionStrategy）。
+def context_budget(mdef: dict[str, Any]) -> dict[str, int]:
+    """Kimi 同款上下文三件套 → (有效窗口, 输出预留)。
 
-    不配 max_context_size = 完全不启用压缩（现状行为）。策略的 input_budget = 窗口 - 输出；
-    max_input_size（Kimi：压缩/溢出预算优先用它）通过 window = min(ctx, in + out) 让
-    input_budget 恰好等于 min(max_input_size, ctx - out)，绝不虚高过真实窗口。
+    不配 max_context_size = 不启用上下文管理（context_manager=False）。
+    其余语义与旧版一致：window = min(ctx, in + out)，输出缺省 16k——这样
+    「输入预算」恰好是 min(max_input_size, ctx - out)，不会虚高过真实窗口。
     """
     max_ctx = int(mdef.get("max_context_size") or 0)
     if max_ctx <= 0:
@@ -54,15 +69,22 @@ def compaction_kwargs(mdef: dict[str, Any]) -> dict[str, Any]:
     max_out = int(mdef.get("max_output_size") or 0) or DEFAULT_MAX_OUTPUT_TOKENS
     max_in = int(mdef.get("max_input_size") or 0)
     window = min(max_ctx, max_in + max_out) if max_in > 0 else max_ctx
-    return {"max_context_window_tokens": window, "max_output_tokens": max_out}
+    return {"context_window": window, "max_output_tokens": max_out}
 
 
-def build_agent(cfg: dict[str, Any], model_ref: str, workspace: Path, history_dir: Path):
-    """按 model ref 造 chat client + harness agent（启动、model/set、惰性重建共用）。
+def validate_target(cfg: dict[str, Any], model_ref: str) -> str:
+    """解析并校验「这个模型现在能不能用」→ provider 表名；启动/切模型时早失败。
 
-    切换 = 整体重建：plan/todos（内存 SessionStore）随之重置，
-    对话历史在 FileHistoryProvider 磁盘 JSONL 里不受影响。
+    只做配置解析与 key 检查（不打网络），失败抛 ConfigError（→ -32000 中文原因）。
     """
+    pname, _, pdef, _ = resolve_model(cfg, model_ref)
+    if not resolve_provider_key(pdef):
+        raise ConfigError(f"provider {pname!r} 没有 api_key（providers.{pname}.api_key 或其 env 子表）")
+    return pname
+
+
+def build_model(cfg: dict[str, Any], model_ref: str) -> tuple[Any, str, str, dict[str, Any]]:
+    """按 model ref 造一个 Strands 模型实例 → (model, 真实 model id, provider 名, 模型表)。"""
     pname, raw, pdef, mdef = resolve_model(cfg, model_ref)
     api_key = resolve_provider_key(pdef)
     if not api_key:
@@ -72,40 +94,53 @@ def build_agent(cfg: dict[str, Any], model_ref: str, workspace: Path, history_di
     project_images = not model_accepts_images(cfg, model_ref)
     # Kimi 同款：模型级 base_url 优先于 provider 的（[models.x].base_url 覆盖 [providers.y].base_url）
     base_url = str(mdef.get("base_url") or pdef.get("base_url") or "")
+    budget = context_budget(mdef)
+    info = ModelInfo(limits=ModelLimits(
+        context_window=budget.get("context_window"),
+        max_output_tokens=budget.get("max_output_tokens"),
+    ))
+    common: dict[str, Any] = {
+        "client_args": {"api_key": api_key, "base_url": base_url or None},
+        "model_id": raw,
+        "model_info": info,
+    }
     if str(pdef.get("type", "openai")).lower() == "openai_responses":
-        # Responses API 无 preparer 钩子：用子类覆写 _prepare_request
-        cli = ProjectedOpenAIChatClient(
-            project_images=project_images, model=raw, base_url=(base_url or None), api_key=api_key)
-    else:
-        from agent_framework.openai import (
-            OpenAIChatCompletionClient as ClientCls,  # Chat Completions
+        return ProjectedOpenAIResponsesModel(project_images=project_images, **common), raw, pname, mdef
+    return ProjectedOpenAIModel(project_images=project_images, **common), raw, pname, mdef
+
+
+def build_agent(cfg: dict[str, Any], model_ref: str, workspace: Path, history_dir: Path,
+                session_id: str) -> tuple[Any, Agent, str, str]:
+    """按 model ref + session 造一个 harness agent（一个 session 一个 Agent）。
+
+    Strands 的会话是「Agent 自带的历史 + SnapshotSessionManager」：构造时按 session_id
+    从 HISTORY_DIR 恢复最新快照，之后每条消息落盘。切换模型 = 丢弃这些 Agent 重建，
+    对话历史仍在磁盘快照里。
+    """
+    model, raw, pname, mdef = build_model(cfg, model_ref)
+    budget = context_budget(mdef)
+    try:
+        session_manager = SnapshotSessionManager(
+            session_id,
+            storage=LocalFileStorage(str(history_dir)),
+            save_latest_on="message",
         )
-        cli = ClientCls(
-            model=raw, base_url=(base_url or None), api_key=api_key,
-            message_preparer=make_chat_preparer(project_images),
-        )
-    ag = create_harness_agent(
-        # 框架 harness 的注解只认 Responses 家族的 Options 协议，Chat Completions 客户端
-        # 运行时完全可用但静态判不兼容（Options 类型缺 include/prompt 等字段）——cast 收窄
-        cast(Any, cli),
+    except ValueError as exc:   # 快照管理器拒收的 sid（路径分隔符等）→ 统一中文配置错误
+        raise ConfigError(f"非法 session id {session_id!r}：{exc}") from exc
+    agent = create_harness(
+        model=model,
+        instructions=INSTRUCTIONS.format(workspace=workspace),
+        # 只留文件三件套：本仓库不给 agent shell / web / 子 agent（工具越少，事件面越稳）
+        builtin_tools=["read", "write", "edit"],
+        builtin_plugins=[],          # environment 插件每轮注入日期/AGENTS.md，且要 shell 探针
+        background_tasks=False,
+        caching=False,               # 任意 OpenAI 兼容端点，服务端缓存不可假设
+        context_manager="auto" if budget else False,
+        session=session_manager,
+        skills=False,
+        memory=False,
+        sandbox=WorkspaceSandbox(workspace),
+        callback_handler=None,       # 默认 handler 会往 stdout 打印流式文本，污染后端日志
         name="verse-agent",
-        # 对话历史：每 session 一个 append-only JSONL，跨连接/跨进程恢复（load_messages=True）
-        history_provider=FileHistoryProvider(history_dir),
-        # 兼容端点（wb2api/8788 等）没有服务端会话：store=False 让本地文件成为历史唯一来源
-        default_options={"store": False},
-        **compaction_kwargs(mdef),
-        # 文件工具（file_access_read/write/read_lines/replace/replace_lines/ls/grep/delete）：
-        # FileAccessProvider 是 opt-in，只有传 file_access_store 才装配（不传 = agent 没有任何文件工具）。
-        # 根取 workspace（已 resolve 的绝对路径）；store 自身拒绝 `..` 与绝对路径逃逸、
-        # 并拒符号链接，所以模型的文件操作锁在沙箱内。根目录懒创建，构造 store 不碰盘。
-        file_access_store=FileSystemAgentFileStore(workspace),
-        # 协议没有审批通道（pending approval 会让那一轮永远等不到），且工具已经收敛在 workspace 内
-        # → 只读与写工具一律 never_require，不触发审批等待
-        file_access_disable_write_tool_approval=True,
-        file_access_disable_readonly_tool_approval=True,
-        # 关掉 FileMemoryProvider：它的默认 store 是 {cwd}/agent-file-memory（cwd = workspace），
-        # 与上面的 FileAccessProvider 构成两套文件事实源 → 记忆统一走文件工具 + 会话历史
-        disable_file_memory=True,
-        disable_web_search=True,
     )
-    return cli, ag, raw, pname
+    return model, agent, raw, pname

@@ -14,7 +14,7 @@
 
 - **流式**：增量按物理行累积，视图只重绘脏行（双版本号：行的 `rev` + 数据源的 `version`）。
 - **折叠**：每个「思考」和每次「工具调用」都是一个可折叠组，头部常驻、内容随状态显隐（`Ctrl+T` 最后一个 / `Ctrl+O` 全部 / 点标题）。
-- **工具**：工具循环与执行在唯一 agent 后端（`backend/`，Python/Agent Framework），TUI 只渲染 `tool_start/line/end` 事件，`bash` 的 stdout **边跑边写进转写**。
+- **工具**：工具循环与执行在唯一 agent 后端（`backend/`，Python/Strands Harness SDK），TUI 只渲染 `tool_start/line/end` 事件，工具输出**边跑边写进转写**。
 - **两路会话**：离线 mock 剧本（默认，保证离线可演示）/ rpc 唯一 agent 后端 —— `/mock` `/rpc` 随时切。
 - **配置全在 TOML**：`~/.verse/config.toml`（provider/模型，后端读）+ `~/.verse/tui.toml`（界面偏好）+ 项目级 `.verse/local.toml` 深合并覆盖；没有业务环境变量（唯一 `VERSE_HOME` 换目录）。见「配置」一节。
 - **无头可验证**：vitest（`test/`）+ pytest（`backend/tests/`）双端套件，退出码即结论；关键结论用 `fs` 独立核对，不采信模型自述。
@@ -27,7 +27,7 @@
 pnpm install
 mkdir -p ~/.verse && cp docs/config.example.toml ~/.verse/config.toml   # 填 provider/api_key；不填也能跑（默认离线 mock 剧本）
 pnpm dev                # 交互式（默认开一个新会话）
-pnpm backend            # 起唯一 agent 后端（Agent Framework，ws://127.0.0.1:8765）
+pnpm backend            # 起唯一 agent 后端（Strands Harness SDK，ws://127.0.0.1:8765）
 pnpm dev -- --rpc        # TUI 接上后端（真实 agent 的标准姿势，详见 docs/architecture.md）
 
 pnpm dev -- --continue          # 接着最近一次会话继续（转写与模型上下文一起恢复）
@@ -326,17 +326,17 @@ src/
 - **输入行**：`>` 前缀（accent 色）+ 无边框 `TInput` + 占位符 `问点什么（/ 补全命令 · Enter 发送 · Esc 中断）`，上下各一条 `─` 分割线（把输入行与转写区、状态栏分开）；输入 `/` 弹补全（弹窗画在输入行上方的 overlay 栈）。
 - **状态栏**（底行，多段拼色）：`✻ ready · harness 模式 · 思考强度 · 模型 · cwd`（左）+ `会话（rpc/mock + 地址）· in/out · ctx 占用 · cache 命中 · N tools`（右）。左段只放「当前模型 + 后端行为态」，右段放「连的是谁 + 用量」——模式不在左段重复出现（右段会话 label 已带 `rpc · 127.0.0.1:8765` / `mock 剧本`）。跑过 rpc 轮次后，右段显示 LLM 终态返回的真实 usage：`in 12.3k out 678`、`ctx 12.3k/200k 6%`（input / 当前模型 `max_context_size`，没配窗口只显示绝对值）、`cache 8.1k 66%`（端点缓存命中 token 与命中率，端点没回缓存信息就不显示）；usage 随轮次持久化在会话文件里，重进会话 / `/open` 切回自动回填最近一轮（`/new` `/mock` `/rpc` 切走即清空）；`思考强度` 段显示 `thinking/get` 回填的当前档位（形如 `effort high`，仅 rpc 且后端有值时显示；握手、切模型、切会话后自动刷新一次，`/effort`、Alt+E 切档后立即跟随）。没跑过轮次退回本地 token 估算。窄终端按**信息优先级**丢段，永不换行溢出：左段（phase · harness 模式 · 思考强度 · 模型 · cwd）与右段（会话 · in/out · ctx 占用 · cache 命中 · N tools · 耗时）一起参与裁切，先丢 cwd、cache 命中、耗时、ctx 占用，再丢 in/out，然后才是模型名、tools 与思考强度；phase 与 harness 模式段是保底（100 列实测：`✻ ready · plan · effort high · workbuddy/hy3` + `rpc · 127.0.0.1:8765 · in 3.8k · out 273 · 0 tools`；更窄时先丢 cwd 与 usage 细节，模型名、harness 模式、思考强度优先保住）。`模型` 段与欢迎块同源（`displayModel` = 握手回填的后端 model id）。
 
-## 唯一后端：Agent Framework（WebSocket + JSON-RPC 2.0）
+## 唯一后端：Strands Harness SDK（WebSocket + JSON-RPC 2.0）
 
 **方向（见 `docs/architecture.md`）**：本仓库单仓 = TUI + `backend/`（Python），`backend/` 是唯一
-agent 后端，所有 agent 能力统一用 Microsoft Agent Framework 的 harness（`create_harness_agent`：
-todo/工具循环 + FileHistoryProvider 跨进程历史）在 `backend/` 内开发；TS 侧只做渲染与会话编排。
+agent 后端，所有 agent 能力统一用 Strands Harness SDK（`create_harness`：工具循环 +
+`SnapshotSessionManager` 快照历史）在 `backend/` 内开发；TS 侧只做渲染与会话编排。
 `live` / `ai` 两条旧实现**已删除**，`mock` 永久保留为离线测试夹具。
 
-后端按**功能域**拆成 12 个模块（`rpc_protocol` 协议壳与错误码 / `bootstrap` 引导 / `harness` 装配 /
-`thinking`+`images` 纯域 / `runtime` 状态 / `turn` 轮次 / `methods_*` 方法 / `dispatch`+`server` 分发与传输），
-`rpc_server.py` 只剩入口；依赖单向无环，模块边界与不变量见 `docs/architecture.md` §6。协议 SSOT 在
-`backend/rpc_protocol.py` 的模块 docstring。
+后端按**功能域**拆分（`rpc_protocol` 协议壳与错误码 / `bootstrap` 引导 / `harness` 装配 /
+`thinking`+`images`+`modes`+`projection` 纯域 / `sandbox` 文件边界 / `runtime` 状态 / `turn` 轮次 /
+`methods_*` 方法 / `dispatch`+`server` 分发与传输），`rpc_server.py` 只剩入口；依赖单向无环，
+模块边界与不变量见 `docs/architecture.md` §6。协议 SSOT 在 `backend/rpc_protocol.py` 的模块 docstring。
 
 ```bash
 # 1. 起后端（= cd backend && uv run python rpc_server.py；首次先 cd backend && uv sync）
@@ -347,7 +347,7 @@ pnpm dev -- --rpc         # 或 tui.toml 设 agent = "rpc"，或 TUI 里敲 /rpc
 
 # 3. 断言（协议级 + 无头端到端）
 pnpm config-test        # pytest：配置 11 函数 35 断言（离线）
-pnpm test:backend       # pytest 全量 49 函数 146 断言（含 18 条纯域离线单测；agent/switch 打真模型）
+pnpm test:backend       # pytest 全量（含纯域离线单测；agent/switch 打真模型）
                         # 只跑纯域（秒级、不联网）：cd backend && uv run pytest tests/test_unit_*.py -q
 pnpm rpc                # vitest：TUI↔后端真实链路 8 项
 pnpm model              # vitest：/model 选择器 5 项
@@ -371,11 +371,11 @@ pnpm effort             # vitest：/effort 思考强度 5 项（离线）
 
 - **一个请求 = 一轮**：JSON-RPC 规范没有流式语义，用「事件通知在前、终态响应在后」的常见模式；
   客户端靠 `id` 把事件归到当前轮，响应到达即 `respond()` 返回（= 回合结束）。
-- **会话状态在服务端**：客户端 `snapshot()` 只存 `serverSid`；历史由服务端 FileHistoryProvider
-  按 `session` 落 JSONL（`backend/history/`），**重启 TUI 后 `/open` 恢复的会话能接上服务端已有上下文**。
-- **工具行服务端拼好再推**：`function_call` 的 `arguments` 是增量分片，服务端等
-  `finish_reason=tool_calls` 拼完整、JSON 解析后才发 `tool_start`（带完整 params），
-  客户端不做参数拼接——协议里跨 chunk 的状态留在产生它的地方。
+- **会话状态在服务端**：客户端 `snapshot()` 只存 `serverSid`；历史由服务端
+  `SnapshotSessionManager` 按 `session` 落快照（`backend/history/session/<sid>/`），
+  **重启 TUI 后 `/open` 恢复的会话能接上服务端已有上下文**。
+- **工具行服务端拼好再推**：模型流里的工具参数是增量分片，服务端把分片拼成完整 JSON、
+  解析成功后才发 `tool_start`（带完整 params），客户端不做参数拼接——协议里跨 chunk 的状态留在产生它的地方。
 - **失败也是一等公民**：连不上 / 中途断开 → 转写里出现 `[RPC 错误] …`（rpc.test 用它做断言），
   不会静默挂起。
 

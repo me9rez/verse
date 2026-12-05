@@ -53,8 +53,4 @@ def init() -> None:
         level=str(GW.get("log_level", "INFO")).upper(),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-    # 框架的 ExperimentalWarning 对使用者无意义（FileHistoryProvider 标记为实验特性），只降级不隐藏错误
-    logging.getLogger("agent_framework").addFilter(
-        type("_F", (logging.Filter,), {"filter": lambda self, r: "ExperimentalWarning" not in r.getMessage()})()
-    )
     _initialized = True

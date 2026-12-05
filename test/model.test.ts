@@ -12,7 +12,7 @@
  *   5. mock 下 `/model`（无参）仍是回显 note、绝不弹选择器（防回归）
  *
  * 与 smoke/rpc 一样传 persist: false：不往仓库 .verse-sessions/ 写测试会话。
- * 切换模型会重建服务端 harness（plan/todos 重置），所以第 2 步切走、第 4 步切回。
+ * 切换模型会丢弃服务端会话 Agent（下次访问按新模型重建），所以第 2 步切走、第 4 步切回。
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { createStdoutRenderer, createTerminalApp } from '@simon_he/vue-tui/cli'

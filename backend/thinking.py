@@ -3,8 +3,8 @@
 support_efforts 配了就强校验（列表外 -32602，校验在 methods_model）；没配用默认档位表
 （不含 max——responses 客户端的 ReasoningOptions.effort 上限是 xhigh，配了 support_efforts
 才按配置透传）。off 是用户-facing 档位：下发时映射到 off_effort（没配则端点通用的 "none"）。
-档位是全局运行时状态（对齐 model/set），但切换不重建 harness——每轮 run options 注入，
-plan/todos 不受影响。模型没配 default_effort/support_efforts 时档位保持空 = 不发参数。
+档位是全局运行时状态（对齐 model/set），但切换不重建 harness——每轮写进模型请求参数，
+会话历史与 Agent 不受影响。模型没配 default_effort/support_efforts 时档位保持空 = 不发参数。
 """
 from __future__ import annotations
 
@@ -50,8 +50,8 @@ def wire_value(cfg: dict[str, Any], model_ref: str, effort: str) -> str | None:
 
 
 def run_options(cfg: dict[str, Any], provider: str, model_ref: str, effort: str) -> dict[str, Any] | None:
-    """当前档位 → agent.run 的 options，键形按 provider type 分：responses 用嵌套
-    reasoning.effort，chat completions 用顶层 reasoning_effort（库原样透传给 SDK）。"""
+    """当前档位 → 模型请求参数，键形按 provider type 分：responses 用嵌套
+    reasoning.effort，chat completions 用顶层 reasoning_effort（turn 写进 model params）。"""
     effort_wire = wire_value(cfg, model_ref, effort)
     if effort_wire is None:
         return None

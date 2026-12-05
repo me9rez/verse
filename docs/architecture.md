@@ -1,8 +1,8 @@
-# Verse 架构设计：TUI + Agent Framework 唯一后端
+# Verse 架构设计：TUI + Strands Harness SDK 唯一后端
 
-> 方向决策文档。生效日期：2026-09-24。
+> 方向决策文档。生效日期：2026-09-24（2026-12-05 底座从 Microsoft Agent Framework 换成 Strands Harness SDK）。
 > 两条铁律：**① 本仓库是唯一 agent 后端**（`backend/`，Python）；**② 以后所有 agent 能力统一用
-> Microsoft Agent Framework 开发**——不再在 TypeScript 侧新增任何 agent 逻辑。
+> Strands Harness SDK（`strands-harness`）开发**——不再在 TypeScript 侧新增任何 agent 逻辑。
 > 方向调整时先改本文档的结构并确认，再动代码。
 
 ## 1. 背景与动机
@@ -10,14 +10,14 @@
 本仓库原本有四条会话实现（原 `src/agent/`，现 `src/session/`）：`mock`（离线剧本）、`live`（裸 SSE 纯文本）、
 `ai`（Vercel AI SDK 本地工具循环）、`rpc`（远端 agent 后端）。其中 `ai` 路把工具循环、
 历史管理、上下文恢复都写在 TypeScript 里，每加一个 agent 能力就要在 TS 侧重写一遍；
-且与 Python 生态（agent-framework 的 harness：计划/todo/压缩/工具审批/会话持久化）能力差距越拉越大。
+且与 Python 生态（harness：工具循环/上下文压缩/会话持久化/技能与 MCP）能力差距越拉越大。
 
 合并决策：
 
 - 把 Python 侧的 RPC 服务（原 `workbuddy_data/file-history-demo`）迁入本仓库 `backend/`，
   单仓同时拥有前端与后端；
 - `rpc` 成为**唯一真实 agent 后端**：所有真实模型调用、工具执行、历史持久化都发生在
-  `backend/`，且全部构建在 Agent Framework 之上；
+  `backend/`，且全部构建在 Strands Harness SDK 之上；
 - TypeScript 侧退回它擅长的：渲染、键盘/版面、会话编排（落盘转写、切换、重放）。
 
 ## 2. 目标架构
@@ -33,9 +33,9 @@
 │                                      │ JSON-RPC 2.0 over WebSocket│
 │  backend/  Agent 后端（Python）       │ ws://127.0.0.1:8765       │
 │    rpc_server.py ◀───────────────────┘                           │
-│      ├─ create_harness_agent（Agent Framework，唯一 agent 底座）    │
-│      │    ├─ todo / 文件 / shell 工具循环（工作区=仓库/.agent-sandbox）│
-│      │    └─ FileHistoryProvider → backend/history/<sid>.jsonl    │
+│      ├─ create_harness（Strands Harness SDK，唯一 agent 底座）      │
+│      │    ├─ read/write/edit 文件工具（WorkspaceSandbox 锁工作区）   │
+│      │    └─ SnapshotSessionManager → backend/history/session/<sid>/│
 │      ├─ provider 装配：wb2api(cn:hy3) 默认，openai 兼容可切换        │
 │      └─ tests/（pytest：protocol/agent/switch/config）            │
 │                                                                  │
@@ -52,7 +52,7 @@
 |---|---|---|
 | `src/` TUI | 渲染、键盘、会话落盘/切换/重放、协议客户端 | 不实现工具、不拼上下文、不直接调模型 API |
 | `backend/` RPC | 协议分发、并发/取消、事件映射 | 不含任何界面概念（行/分组/折叠） |
-| `backend/` agent 层 | Agent Framework harness 组装、工具、历史 | 不感知 WebSocket（只产出 chunk） |
+| `backend/` agent 层 | Strands Harness SDK 组装、工具、历史 | 不感知 WebSocket（只产出事件） |
 | provider 端点 | 模型推理 | —— |
 
 ## 3. 仓库布局（合并后）
@@ -61,14 +61,16 @@
 vue-tui-demo/
   src/                    # TUI（不变，接缝 AgentSession 的四个实现）
   backend/                # ★ 新增：唯一 agent 后端
-    pyproject.toml        # uv 项目：agent-framework + websockets
-    rpc_server.py         # ★ 入口：docstring 指针 + bootstrap.init() + 启动装配 + __main__
+    pyproject.toml        # uv 项目：strands-harness[openai] + websockets
+    rpc_server.py         # ★ 入口：docstring 指针 + bootstrap.init() + 启动校验 + __main__
     rpc_protocol.py       # 协议 SSOT docstring + 错误码常量 + 方法清单 + Conn（每连接串行发送）
     bootstrap.py          # 配置装载转发 / 路径解析 / 日志 / 幂等 init()（唯一 chdir 处）
-    harness.py            # 模型 ref 解析 + 压缩预算 + chat client/harness 装配
+    harness.py            # 模型 ref 解析 + 上下文预算 + Strands 模型/harness 装配
     thinking.py           # 思考档位（纯函数）      images.py    图片校验与能力门控（纯函数）
-    runtime.py            # RT 单实例状态 + 会话对象复用（plan/todos/mode 跨轮持久的地基）
-    turn.py               # 一轮执行 + chunk→事件映射（MAX_RUN_SECONDS）
+    modes.py              # plan/execute 指令（纯函数） projection.py 图片请求投影（纯函数）
+    sandbox.py            # WorkspaceSandbox：文件工具只能碰 WORKSPACE
+    runtime.py            # RT 单实例状态 + 每会话 Agent 复用（历史/模式跨轮）
+    turn.py               # 一轮执行 + Strands 流事件→协议事件（MAX_RUN_SECONDS）
     methods_agent.py      # agent/chat · agent/cancel · agent/reset
     methods_model.py      # model/set · thinking/get · thinking/set
     methods_session.py    # mode/get · mode/set
@@ -110,10 +112,10 @@ pnpm dev -- --rpc         # TUI 接上；或 tui.toml 设 agent = "rpc"；或进
 |---|---|---|
 | `agent/chat` | 请求 | 发一轮。**流式 = 事件通知在前、终态响应在后**（JSON-RPC 规范无流式语义，这是选定的模式） |
 | `agent/cancel` | 请求 | 取消该 session 进行中的轮次；应答 `{cancelled:bool}`；被取消的 chat 另收 `-32001` |
-| `agent/reset` | 请求 | 丢弃服务端内存会话对象（磁盘历史保留） |
-| `model/set` | 请求 | 切服务端默认模型 = 重建 chat client + harness（plan/todos 重置、磁盘历史保留）；`{model,provider,rebuilt}`；轮次进行中拒绝 `-32003`、空值 `-32602`。客户端显示的 model 以 `initialize.result.model` 为权威，连上即握手回填 |
-| `mode/get` | 请求 | 读该会话 harness 模式 `{session,mode}`（plan\|execute，默认 plan；AgentModeProvider，`state["agent_mode"]`） |
-| `mode/set` | 请求 | 切该会话 plan/execute `{session,mode}` → `{mode,previous,changed,notify}`；指令级切换下一轮生效，changed=true 时框架注入 `[Mode changed]` 通知；同值不重发、非法值/空参数 `-32602`。UI 经 Shift+Tab 触发，状态栏独立模式段显示 |
+| `agent/reset` | 请求 | 丢弃服务端内存会话状态（Agent 与模式；磁盘历史保留） |
+| `model/set` | 请求 | 切服务端默认模型 = 校验新模型配置 + 丢弃内存里的会话 Agent（下次访问按新模型重建；磁盘历史保留）；`{model,provider,rebuilt}`；轮次进行中拒绝 `-32003`、空值 `-32602`。客户端显示的 model 以 `initialize.result.model` 为权威，连上即握手回填 |
+| `mode/get` | 请求 | 读该会话模式 `{session,mode}`（plan\|execute，默认取 config 的 `default_mode`） |
+| `mode/set` | 请求 | 切该会话 plan/execute `{session,mode}` → `{mode,previous,changed,notify}`；指令级切换，下一轮把模式指令注入用户消息，changed=true 时带一次性 `[Mode changed]`；同值不重发、非法值/空参数 `-32602`。UI 经 Shift+Tab 触发，状态栏独立模式段显示 |
 | `initialize` / `ping` | 请求 | 能力发现 / 存活探测 |
 
 ### 4.2 事件（`agent/event` 通知，无 id）
@@ -153,13 +155,15 @@ pnpm dev -- --rpc         # TUI 接上；或 tui.toml 设 agent = "rpc"；或进
 ### 5.2 双层持久化
 
 ```
-前端 .verse-sessions/<id>.json     # 转写（行级重放）、kind、agentState={sid}
-后端 backend/history/<sid>.jsonl   # 对话历史（FileHistoryProvider，append-only，每行一条 Message）
+前端 .verse-sessions/<id>.json                 # 转写（行级重放）、kind、agentState={sid}
+后端 backend/history/session/<sid>/...         # 对话历史（Strands SnapshotSessionManager 快照）
 ```
 
 - `snapshot()={sid}` / `restore()` 读回 sid：**重启 TUI 后 `/open` 接回服务端上下文**（已实测）；
 - 同连接换 `session` 参数即切换历史，互不污染（已实测 6/6）；
-- 服务端重启：历史从磁盘读回（已实测）；plan/todos 走内存 `SessionStore`，**不跨服务端重启**（已知边界）。
+- 服务端重启：历史从磁盘快照读回（已实测；每次 Agent 构造时自动恢复）；
+- 会话状态（Agent 历史、模式）在内存里按 sid 缓存；plan/execute 是 `RT.modes` 的进程内值，
+  **不跨服务端重启**（已知边界，重启后回 `default_mode`）。
 
 ## 6. 后端内部架构
 
@@ -170,15 +174,16 @@ pnpm dev -- --rpc         # TUI 接上；或 tui.toml 设 agent = "rpc"；或进
 | `rpc_server.py` | 入口：docstring 指针 + `bootstrap.init()` + 启动装配 + `__main__` | 不再放业务逻辑 |
 | `rpc_protocol.py` | 协议 SSOT docstring + 错误码常量 + `METHODS` + 信封构造 + `Conn`（每连接串行发送） | 不 import 方法/装配模块 |
 | `bootstrap.py` | 配置装载转发、路径解析、日志、幂等 `init()` | 不含协议与 agent 逻辑；**唯一 chdir/建目录处** |
-| `harness.py` | `resolve_model` / `compaction_kwargs` / `build_agent` | 不读模块全局（cfg/workspace/history 收参数） |
-| `thinking.py` / `images.py` | 思考档位、图片校验与能力门控（纯函数） | 导入期无副作用（不建目录、不 chdir、不打网络） |
-| `runtime.py` | `RT` 单实例状态（模型/provider/client/agent/档位）+ 会话对象复用 | 不感知 WebSocket |
-| `turn.py` | 一轮执行 + chunk→事件映射（`MAX_RUN_SECONDS`） | 不做分发、不判忙 |
+| `harness.py` | `resolve_model` / `context_budget` / `build_model` / `build_agent`（Strands） | 不读模块全局（cfg/workspace/history/sid 收参数） |
+| `thinking.py` / `images.py` / `modes.py` / `projection.py` | 思考档位、图片校验、plan/execute 指令、图片请求投影（纯函数） | 导入期无副作用（不建目录、不 chdir、不打网络） |
+| `sandbox.py` | `WorkspaceSandbox`：文件工具的路径边界（拒绝越出 WORKSPACE/符号链接逃逸） | 不提供命令执行 |
+| `runtime.py` | `RT` 单实例状态（模型/provider/档位/每会话 Agent/模式） | 不感知 WebSocket |
+| `turn.py` | 一轮执行 + Strands 流事件→协议事件（`MAX_RUN_SECONDS`） | 不做分发、不判忙 |
 | `methods_agent/model/session/config.py` | 每个 JSON-RPC 方法一个处理器，按协议域分四个文件 | 不 import `dispatch`/`server` |
 | `dispatch.py` | 方法表 `HANDLERS` + 分发 + 连接级约束（agent/chat 需 id、-32003 忙门） | 不含方法语义 |
 | `server.py` | 连接循环、信封层错误码（-32700/-32600）、`serve` | — |
 
-依赖方向：`rpc_server → server → dispatch → methods_* → {turn, runtime} → harness → {bootstrap, config, projection}`，
+依赖方向：`rpc_server → server → dispatch → methods_* → {turn, runtime} → harness → {bootstrap, config, projection, sandbox}`，
 `rpc_protocol` 只被只读引用。**两条不变量**：`bootstrap.init()` 是唯一换 cwd 的地方（`WORKSPACE` 是文件/命令工具的根，
 漏调会让相对路径落到仓库根）；`runtime.RT` 是唯一可变状态写点（切模型只有 `set_model()` 一个出口）。
 `backend/tests/test_unit_purity.py` 用子进程守着第一条；`rpc_protocol.METHODS` 与 `dispatch.HANDLERS` 的一致性由
@@ -187,27 +192,35 @@ pnpm dev -- --rpc         # TUI 接上；或 tui.toml 设 agent = "rpc"；或进
 ### 6.1 装配（唯一入口）
 
 ```python
-client = OpenAIChatCompletionClient(model, base_url, api_key)   # 或 openai: OpenAIChatClient
-agent  = create_harness_agent(
-    client,
-    history_provider=FileHistoryProvider(HISTORY_DIR),
-    default_options={"store": False},        # Responses 端点必须；chat completions 无害
-    file_access_store=FileSystemAgentFileStore(WORKSPACE),  # 唯一开关：不传 = 没有任何文件工具
-    file_access_disable_write/readonly_tool_approval=True,   # 协议没有审批通道 → 8 件套 never_require
-    disable_file_memory=True,   # 关掉 {cwd}/agent-file-memory，不留第二套文件事实源
-    disable_web_search=True,
+model = ProjectedOpenAIModel(              # 或 ProjectedOpenAIResponsesModel（provider.type）
+    project_images=not model_accepts_images(cfg, model_ref),
+    model_id=raw, client_args={"api_key": api_key, "base_url": base_url},
+    model_info=ModelInfo(limits=ModelLimits(context_window=..., max_output_tokens=...)),
+)
+agent = create_harness(
+    model=model,
+    instructions=INSTRUCTIONS,
+    builtin_tools=["read", "write", "edit"],                 # 没有 shell / web / subagent
+    builtin_plugins=[], background_tasks=False, caching=False,
+    context_manager="auto" if context_budget(mdef) else False,
+    session=SnapshotSessionManager(sid, storage=LocalFileStorage(HISTORY_DIR),
+                                   save_latest_on="message"),
+    skills=False, memory=False,
+    sandbox=WorkspaceSandbox(WORKSPACE),                      # 文件工具的唯一边界
+    callback_handler=None,                                    # 别往 stdout 打流式文本
 )
 ```
 
-### 6.2 chunk → 事件映射（实测校准）
+### 6.2 Strands 流事件 → 协议事件（探针校准）
 
-| `AgentResponseUpdate` 里的 Content | 事件 | 备注 |
+| `agent.stream_async` 事件（dict 形状） | 协议事件 | 备注 |
 |---|---|---|
-| `text` | `answer_delta` | 增量拼接即终态 `result.text` |
-| `text_reasoning` | `thinking_delta` | **cn:hy3 不产思考，事件必然缺席**——前端必须兼容没有 thinking 的轮次 |
-| `function_call`（arguments 分片） | 等 `finish_reason=tool_calls` 拼完整→`tool_start` | 跨 chunk 状态留在服务端，协议里只出现完整 params |
-| `function_result` | `tool_line` + `tool_end` | 截断 4000 字符 |
-| `usage`（收尾 chunk） | 终态 `result.usage` | |
+| `{"data": str}`（TextStreamEvent） | `answer_delta` | 增量拼接即终态 `result.text`；无增量时用 `AgentResult` 文本兜底 |
+| `{"reasoningText": str, "reasoning": True}` | `thinking_delta` | **cn:hy3 不产思考，事件必然缺席**——前端必须兼容没有 thinking 的轮次 |
+| `{"type": "tool_use_stream", "current_tool_use": {...}}` | 参数 JSON 解析成功→`tool_start` | 半截 JSON 先攒着；零参数工具在 assistant 消息落地时补发 |
+| `{"message": {"role": "user", "content": [{"toolResult": ...}]}}` | `tool_line` + `tool_end` | 结果文本截断 4000；`status=success` → `ok` |
+| `{"message": {"role": "assistant", ...}}` | `thinking_end` | 每次模型消息收尾思考块 |
+| `{"result": AgentResult}` | 终态 `result.usage` | `metrics.agent_invocations[-1].usage` → 前端 usage 键（input/output/total/cache_read/cache_creation） |
 
 ### 6.3 并发模型
 
@@ -223,15 +236,15 @@ agent  = create_harness_agent(
 
 | 想加什么 | 改哪里 | 不改哪里 |
 |---|---|---|
-| 新工具（如浏览器、SQL） | `harness.build_agent(...)` 里的 `create_harness_agent(tools=[...])` 或 Agent Framework 自带工具开关 | 协议、前端（工具行自动出现） |
+| 新工具（如浏览器、SQL） | `harness.build_agent(...)` 里的 `create_harness` 参数：`builtin_tools`（Strands 自带）或 `tools=[...]`（自建 `@tool`） | 协议、前端（工具行自动出现） |
 | 新模型/新 provider | `config.toml` 的 `[providers."…"]` / `[models."…"]` 表（`config/get` 自动下发） | 协议、事件模型 |
 | 新交互能力（如人工审批、diff 预览） | 新事件 type + `rpc_protocol.py`（事件/错误码）+ 一个 `methods_*.py` 处理器 + `dispatch.HANDLERS` 注册 | 已有字段/终态语义（只加不改，§4.4） |
 | 新 JSON-RPC 方法 | `methods_*.py` 加处理器 + `dispatch.HANDLERS` 注册 + `rpc_protocol.METHODS` 同步 | 已有方法语义（`test_unit_protocol` 守两者一致） |
-| 新会话后端（如多 agent 编排） | Agent Framework 层实现后仍经同一协议暴露 | 前端接缝 `AgentSession` |
+| 新会话后端（如多 agent 编排） | Strands Harness SDK 层实现后仍经同一协议暴露 | 前端接缝 `AgentSession` |
 
 明确禁止：
 
-- ❌ 在 `src/` 写工具执行、上下文拼接、提示词管理——这些是 Agent Framework/harness 的职责；
+- ❌ 在 `src/` 写工具执行、上下文拼接、提示词管理——这些是 Strands Harness SDK/harness 的职责；
 - ❌ 绕过 `backend/` 从前端直连模型端点（`live` 路即因此删除）；
 - ❌ 在协议里传 provider 密钥（key 只存在于后端 `config.toml` 与后端进程，`config/get` 只回 `***set***`）；
 - ❌ 引入第二个后端进程或第二套会话存储。
@@ -278,13 +291,13 @@ agent  = create_harness_agent(
 
 | 套件 | 覆盖 | 结果 |
 |---|---|---|
-| `pnpm test:backend` | pytest 全量 49 函数（含 18 条纯域离线单测；agent/switch 打真模型） | **49/49** |
+| `pnpm test:backend` | pytest 全量（含纯域离线单测；agent/switch 打真模型） | PASS |
 | `pnpm config-test` | 配置域 11 函数 35 断言（离线） | **11/11** |
 | `pnpm rpc` | TUI↔后端真实链路（真模型） | PASS |
 | `pnpm typecheck` | `tsc -p tsconfig.json` | 0 错 |
-| `pnpm typecheck:backend` | pyright（含 12 个新模块） | 0 错 |
+| `pnpm typecheck:backend` | pyright（全部后端模块 + tests） | 0 错 |
 | `pnpm lint:backend` | ruff | 0 错 |
-| `uv run pytest tests/test_unit_*.py -q` | 纯域离线单测（协议常量与信封 / 图片 / 思考档位 / 模型解析与压缩预算 / 导入纯净性） | **18/18**（7.2s，不联网） |
+| `uv run pytest tests/test_unit_*.py -q` | 纯域离线单测（协议常量与信封 / 图片 / 思考档位 / 模型解析与上下文预算 / 流事件映射 / 导入纯净性） | 全绿（不联网） |
 
 ## 11. 迁移状态与待决策
 
@@ -308,14 +321,16 @@ agent  = create_harness_agent(
 **待决策（不在本次范围，需单独排期）**：
 
 1. 协议加鉴权（若未来要离开本机回环）；
-2. harness plan/todos 的跨服务端重启持久化（换 `FileSessionStore`）——按需求再做；
+2. plan/execute 模式的跨服务端重启持久化（现在存在 `RT.modes`，重启回 `default_mode`）——按需求再做；
 3. 是否给旧 `live`/`ai` 会话文件做一次性 kind 迁移（当前选择跳过而非改写：转写仍可手工查阅）。
 
 **已知边界（不修，记录在案）**：
 
 - 旧 kind=`live`/`ai` 的会话不出现在 `/sessions` 列表（校验器跳过，文件保留在磁盘）；
-- `thinking_*` 事件在 cn:hy3 下必然缺席（端点不返回思考字段，框架也不解析 `reasoning_content`）；
-- `FileHistoryProvider` 在 agent-framework 1.19.0 标记 experimental。
+- `thinking_*` 事件在 cn:hy3 下必然缺席（端点不返回思考字段）；端点若返回 `reasoning_content`，
+  Strands 的 OpenAIModel 会映射成 `reasoningText` 增量，前端照旧消费；
+- 后端历史格式跟着 Strands 走（快照 JSON，`backend/history/session/<sid>/...`），
+  旧版 `backend/history/<sid>.jsonl` 不再读取——需要旧对话时按文本手工查阅。
 
 ## 12. 演进记录
 
@@ -324,3 +339,4 @@ agent  = create_harness_agent(
 | 2026-09-24 | 方向确立：单仓 + Agent Framework 唯一后端；`file-history-demo` 迁入 `backend/`；本文档建立 |
 | 2026-09-24 | 删除 `live`/`ai` 后端与依赖，`SessionKind` 收紧为 `'mock' \| 'rpc'`——TS 侧不再有任何 agent 实现 |
 | 2026-09-27 | `backend/rpc_server.py`（714 行）按功能域拆成 12 个模块（协议壳 `rpc_protocol` / 引导 `bootstrap` / 装配 `harness` / 纯域 `thinking`+`images` / 状态 `runtime` / 轮次 `turn` / 方法 `methods_*` / 分发 `dispatch` / 传输 `server`）；协议 SSOT 移到 `rpc_protocol.py`；新增纯域离线单测 18 条（含导入纯净性守则），行为零变化 |
+| 2026-12-05 | agent 底座换为 **Strands Harness SDK**（`strands-harness`）：一个 session 一个 `strands.Agent` + `SnapshotSessionManager` 快照历史（`backend/history/session/<sid>/`）；工具收敛为 `read`/`write`/`edit` 并走 `WorkspaceSandbox`（守原 workspace 边界）；图片投影改挂 `format_request`/`_format_request`；plan/execute 改成逐轮指令注入（协议不变）；`chunk→事件` 映射按实跑探针重写。协议、事件、状态栏 usage 键全部保持不变 |

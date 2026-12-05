@@ -10,11 +10,11 @@ Verse —— 用 Vue 3 + `@simon_he/vue-tui` 搭的**终端流式 agent TUI**，
 | 半边 | 位置 | 职责 |
 |---|---|---|
 | TUI | `src/`（TypeScript） | 渲染、键盘/版面、会话落盘与重放、协议客户端 |
-| 唯一 agent 后端 | `backend/`（Python） | 协议分发、Agent Framework harness、工具执行、会话历史 |
+| 唯一 agent 后端 | `backend/`（Python） | 协议分发、Strands Harness SDK harness、工具执行、会话历史 |
 
 两条铁律（改了就是方向错误，先改 `docs/architecture.md` 并确认）：
 
-1. **所有 agent 能力只在 `backend/` 里用 Microsoft Agent Framework 开发**，TS 侧不再新增任何 agent 逻辑；
+1. **所有 agent 能力只在 `backend/` 里用 Strands Harness SDK（`strands-harness`）开发**，TS 侧不再新增任何 agent 逻辑；
 2. **`rpc`（`backend/rpc_server.py`）是唯一真实 agent 后端**，`mock` 永久保留为离线测试夹具。
 
 ## 2. 环境与命令
@@ -70,20 +70,22 @@ src/cli → src/ui → src/session → src/transcript → src/core      （test/
 | `src/core/` | 底座：`config.ts`（gateway 客户端）、`theme.ts`、`syntax.ts`、`text.ts`、`html.ts`、`brand.ts` |
 | `src/probes/` | 一次性探针：摸库行为 + 排版回归，**不是测试套件**，可随时新增 |
 | `test/` | vitest 套件（根目录，6 个文件），断言真事 |
-| `backend/` | 入口 `rpc_server.py` + **协议 SSOT 在 `rpc_protocol.py` 的模块 docstring** + `bootstrap`/`config` + `harness`（装配）+ `thinking`/`images`（纯域）+ `runtime`（状态）+ `turn`（轮次）+ `methods_*`（方法）+ `dispatch`/`server`（分发与传输）+ `tests/`（pytest） |
+| `backend/` | 入口 `rpc_server.py` + **协议 SSOT 在 `rpc_protocol.py` 的模块 docstring** + `bootstrap`/`config` + `harness`（Strands 装配）+ `thinking`/`images`/`modes`/`projection`（纯域）+ `sandbox`（工作区文件边界）+ `runtime`（状态）+ `turn`（轮次 + 事件映射）+ `methods_*`（方法）+ `dispatch`/`server`（分发与传输）+ `tests/`（pytest） |
 
 `backend/` 内部同样单向无环：`rpc_server → server → dispatch → methods_* → {turn, runtime} → harness →
-{bootstrap, config, projection}`，`rpc_protocol`（信封/错误码/每连接发送口 `Conn`）只被只读引用。
-**纯域（`rpc_protocol`/`images`/`thinking`/`harness`）不许有导入期副作用**（不 chdir、不建目录、不打网络），
-`bootstrap.init()` 是唯一允许 chdir 的地方——`backend/tests/test_unit_purity.py` 守着这条，
-它是「纯逻辑能离线断言」的前提（改坏了会立刻变红）。
+{bootstrap, config, projection, sandbox}`；`rpc_protocol`（信封/错误码/每连接发送口 `Conn`）只被只读引用。
+会话侧是「一个 session 一个 `strands.Agent`」：Agent 自带历史，`SnapshotSessionManager` 按 sid 落盘/恢复
+（`HISTORY_DIR/session/<sid>/...`），切换模型清空内存里的 Agent 即可。
+**纯域（`rpc_protocol`/`images`/`thinking`/`modes`/`projection`/`sandbox`/`harness`）不许有导入期副作用**
+（不 chdir、不建目录、不打网络），`bootstrap.init()` 是唯一允许 chdir 的地方——
+`backend/tests/test_unit_purity.py` 守着这条，它是「纯逻辑能离线断言」的前提（改坏了会立刻变红）。
 
 ## 4. 落点速查：想加东西改哪里
 
 | 想加什么 | 改哪里 | 不要碰 |
 |---|---|---|
 | 新的 slash 命令 | `src/ui/texts.ts` 的 `COMMANDS`（**唯一数据源**，`/help` 与 `/` 补全都从它派生）+ `src/ui/hooks/useSlashCommands.ts` 的分发分支 + 一个 test | 别在别处再抄一份命令文案 |
-| 新工具 / 新 agent 能力 | `backend/harness.py` 的 `build_agent(...)` 装配（配置相关再加 `bootstrap`/`config.py`） | 协议、前端（工具行自动出现） |
+| 新工具 / 新 agent 能力 | `backend/harness.py` 的 `build_agent(...)`（`create_harness` 的 `builtin_tools` / `tools`；配置相关再加 `bootstrap`/`config.py`） | 协议、前端（工具行自动出现） |
 | 新模型 / provider | `~/.verse/config.toml` 的 `[providers.*]` / `[models.*]` | 协议、事件模型 |
 | 新交互能力（审批、diff 预览…） | 新事件 type + `rpc_protocol.py`（事件/错误码）+ 落一个 `methods_*.py` 处理器并在 `dispatch.py` 注册 + 前端 `TurnSink` 映射 | 已有字段语义与「一轮一个终态」 |
 | 新配置项 | `backend/config.py` 的 `DEFAULTS` / `DEFAULT_TUI` + `docs/config.example.toml` / `docs/tui.example.toml` + `README` 配置表 | — |
@@ -168,7 +170,8 @@ src/cli → src/ui → src/session → src/transcript → src/core      （test/
 - 该仓库运行在 Windows 上（git-bash 执行）：**改文件用编辑器/patch 工具**，不要用 shell 重定向或
   PowerShell `Set-Content` / `WriteAllLines` 重写文件（会改编码与换行符，git 看到整个文件被重写）。
 - 会话文件是**明文**（`.verse-sessions/`、`backend/history/` 均已 gitignore）；别把不该落盘的东西粘进对话。
-  Alt+V 贴的图片以 data URI 随会话 JSONL 落盘并在后续轮次重发——多图长对话会显著膨胀 token。
+  后端历史是 Strands 快照（`backend/history/session/<sid>/...snapshot_latest.json`，`save_latest_on="message"`）；
+  Alt+V 贴的图片以 bytes 随快照落盘并在后续轮次重发——多图长对话会显著膨胀 token。
 - 图片走「事实 + 投影」模型（`backend/projection.py`）：会话存原图为唯一事实源，非 image_in 模型在
   请求发出前投影为**确定性文本占位符**（内容哈希派生，逐字节稳定保前缀缓存）；image_in 模型恒等投影。
   投影函数禁止加入位置/时间等请求态信息——会打爆上游 prompt cache。
