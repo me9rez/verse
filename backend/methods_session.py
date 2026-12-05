@@ -1,55 +1,51 @@
-"""会话模式域的方法实现 —— mode/get · mode/set（plan/execute，按会话隔离）。
-
-模式现在是指令级切换（Strands harness 没有 AgentModeProvider）：值存在 runtime.RT.modes，
-下一轮由 turn 往用户消息前注入一段模式指令；changed=true 时那一轮额外带 [Mode changed]。
-依赖服务端会话状态复用（runtime.RT），进程重启后回到 config 的 default_mode。
-"""
+"""会话域的方法实现 —— session/configure（Bot 角色 / Skills / MCP）。"""
 from __future__ import annotations
 
 import logging
 from typing import Any
 
+import botconfig
 import rpc_protocol
 import runtime
-from config import ConfigError
 from rpc_protocol import Conn
 
 log = logging.getLogger("verse-agent-rpc")
 
 
-async def h_mode_get(conn: Conn, rid: Any, params: dict) -> None:
-    sid = str(params.get("session") or "")
-    try:
-        runtime.ensure_agent()
-    except ConfigError as e:
-        await conn.fail(rid, rpc_protocol.RUN_FAILED, str(e))
-        return
-    await conn.reply(rid, {"session": sid, "mode": runtime.get_mode(sid)})
+async def h_session_configure(conn: Conn, rid: Any, params: dict) -> None:
+    """按会话配置 Bot：角色指令 + Skills + MCP servers。
 
-
-async def h_mode_set(conn: Conn, rid: Any, params: dict) -> None:
+    params: {session: str, instructions?: str, skills?: [...], mcp_servers?: {...}}
+      - 三者都为空 = 清空（回到默认 harness 指令，无 skills / MCP）；
+      - skills 只接受内联 name/description/instructions（不读客户端路径）；
+      - mcp_servers 用标准 mcpServers 配置（stdio command 或 HTTP url）；
+      - 有变化时 runtime 丢弃该会话 Agent（并 shutdown 旧 MCP 子进程），
+        下一轮按新配置重建；磁盘历史不动。
+    """
     sid = str(params.get("session") or "").strip()
-    mode = str(params.get("mode") or "").strip()
-    if not sid or not mode:
-        await conn.fail(rid, rpc_protocol.INVALID_PARAMS,
-                        "params.session 与 params.mode 必须是非空字符串")
+    if not sid:
+        await conn.fail(rid, rpc_protocol.INVALID_PARAMS, "params.session 必须是非空字符串")
         return
     try:
-        runtime.ensure_agent()
-    except ConfigError as e:
-        await conn.fail(rid, rpc_protocol.RUN_FAILED, str(e))
+        config = botconfig.normalize_config(
+            params.get("instructions", ""),
+            params.get("skills"),
+            params.get("mcp_servers"),
+        )
+    except (TypeError, ValueError) as exc:
+        await conn.fail(rid, rpc_protocol.INVALID_PARAMS, str(exc))
         return
-    previous = runtime.get_mode(sid)
-    if mode == previous:
-        # 同值不重发通知（旧版 set_agent_mode(notify) 的语义）
-        await conn.reply(rid, {"session": sid, "mode": mode, "previous": previous,
-                               "changed": False, "notify": False})
-        return
-    try:
-        runtime.set_mode(sid, mode)     # 非法值抛 ValueError → -32602
-    except ValueError as exc:
-        await conn.fail(rid, rpc_protocol.INVALID_PARAMS, f"非法 mode: {exc}")
-        return
-    log.info("会话 %s 模式切换 %s → %s（下一轮生效）", sid, previous, mode)
-    await conn.reply(rid, {"session": sid, "mode": mode, "previous": previous,
-                           "changed": True, "notify": True})
+    changed = runtime.set_bot_config(sid, config)
+    log.info(
+        "会话 %s Bot 配置%s（指令 %d 字 / skills %d / mcp %d）",
+        sid, "更新" if changed else "未变",
+        len(config.instructions), len(config.skills), len(config.mcp_servers),
+    )
+    await conn.reply(rid, {
+        "session": sid,
+        "configured": config.configured,
+        "changed": changed,
+        "length": len(config.instructions),
+        "skills": len(config.skills),
+        "mcp_servers": len(config.mcp_servers),
+    })

@@ -1,7 +1,7 @@
 [project]
 name = "verse-agent-backend"
 version = "0.1.0"
-description = "Verse TUI 的唯一 agent 后端：WebSocket + JSON-RPC 2.0，基于 Strands Harness SDK 的 harness agent"
+description = "Verse 桌面端的唯一 agent 后端：WebSocket + JSON-RPC 2.0，基于 Strands Harness SDK"
 requires-python = ">=3.11"
 dependencies = [
     "strands-harness[openai]>=0.7.0,<0.8.0",

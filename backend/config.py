@@ -1,10 +1,9 @@
 """Verse 配置 —— 全仓库唯一读 TOML 配置的地方（Kimi Code 同款格式，snake_case）。
 
 文件与优先级（后者覆盖前者；标量替换、表递归深合并）：
-  1. 内置默认值（DEFAULTS / DEFAULT_TUI）
+  1. 内置默认值（DEFAULTS）
   2. $VERSE_HOME/config.toml   （默认 ~/.verse/config.toml，用户级）
   3. <repo>/.verse/local.toml  （项目级，同 schema）
-TUI 偏好单独一文件：$VERSE_HOME/tui.toml（默认 ~/.verse/tui.toml）。
 唯一环境变量 VERSE_HOME = 换目录（测试隔离也靠它），不参与业务配置。
 坏文件：stderr 警告 + 跳过该文件回退默认值，绝不中断启动。
 密钥：providers.<name>.api_key 明文存文件；sanitize() 之后才允许下发前端。
@@ -35,25 +34,10 @@ OVERRIDE_FORBIDDEN: set[str] = {"provider", "model", "base_url"}
 
 DEFAULTS: dict[str, Any] = {
     "default_model": "wb2api/cn:hy3",
-    "default_mode": "plan",
     "gateway": {"host": "127.0.0.1", "port": 8765, "workspace": "", "history": "", "log_level": "INFO"},
     "providers": {},
     "models": {},
 }
-
-DEFAULT_TUI: dict[str, Any] = {
-    "agent": "mock",
-    "speed": 1.0,
-    "persist": True,
-    "session_dir": "",
-    "debug_input": False,
-    # 主题名：空 = 内置 dark（Kimi Code 同款调色板）；自定义主题放 <VERSE_HOME>/themes/*.json
-    "theme": "",
-    "shot": {"cols": 110, "rows": 32, "mid_tool": False,
-             "prompt": "这个 demo 的流式输出是怎么实现的？"},
-    "check": {"timeout_ms": 150000, "prompt": ""},
-}
-
 
 def verse_home() -> Path:
     return Path(os.environ.get("VERSE_HOME") or Path.home() / ".verse")
@@ -91,8 +75,8 @@ def effective_model(mdef: dict[str, Any]) -> dict[str, Any]:
     return _merge(base, allowed)
 
 
-def load_config(project_root: Path) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
-    """返回 (effective_config, effective_tui, 实际读到的文件绝对路径)。"""
+def load_config(project_root: Path) -> tuple[dict[str, Any], list[str]]:
+    """返回 (effective_config, 实际读到的文件绝对路径)。"""
     files: list[str] = []
     cfg = copy.deepcopy(DEFAULTS)
     for p in (verse_home() / "config.toml", project_root / ".verse" / "local.toml"):
@@ -104,13 +88,7 @@ def load_config(project_root: Path) -> tuple[dict[str, Any], dict[str, Any], lis
     for alias, m in list(cfg.get("models", {}).items()):
         if isinstance(m, dict):
             cfg["models"][alias] = effective_model(m)
-    tui = copy.deepcopy(DEFAULT_TUI)
-    p = verse_home() / "tui.toml"
-    data = _read_toml(p)
-    if data is not None:
-        tui = _merge(tui, data)
-        files.append(str(p.resolve()))
-    return cfg, tui, files
+    return cfg, files
 
 
 def resolve_provider_key(p: dict[str, Any]) -> str:
@@ -124,7 +102,7 @@ def resolve_provider_key(p: dict[str, Any]) -> str:
     return ""
 
 
-def sanitize(cfg: dict[str, Any], tui: dict[str, Any]) -> dict[str, Any]:
+def sanitize(cfg: dict[str, Any]) -> dict[str, Any]:
     """下发前端前的脱敏视图：api_key → '***set***'|''，明文永不出现。"""
     providers = [
         {"name": n, "type": str(p.get("type", "openai")), "base_url": str(p.get("base_url", "")),
@@ -148,9 +126,7 @@ def sanitize(cfg: dict[str, Any], tui: dict[str, Any]) -> dict[str, Any]:
     ]
     return {
         "default_model": str(cfg.get("default_model", "")),
-        "default_mode": str(cfg.get("default_mode", "plan")),
         "gateway": cfg.get("gateway", {}),
         "providers": providers,
         "models": models,
-        "tui": tui,
     }

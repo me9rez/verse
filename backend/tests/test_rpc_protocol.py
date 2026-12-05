@@ -1,4 +1,4 @@
-"""协议轻量面：握手 / config/get / 错误码 / model 切换 / mode 切换（请求 live_server）。"""
+"""协议轻量面：握手 / config/get / 错误码 / model 切换（请求 live_server）。"""
 from __future__ import annotations
 
 import asyncio
@@ -39,9 +39,7 @@ def test_config_get脱敏与结构(live_server):
             assert isinstance(res.get("sources"), list) and all(
                 s.endswith(".toml") for s in res["sources"]
             ), f"config/get.sources 是 toml 绝对路径 — {res.get('sources')}"
-            tui = cfg.get("tui") or {}
-            assert tui.get("agent") in ("mock", "rpc") and isinstance(tui.get("speed"), (int, float)) \
-                and tui.get("speed", 0) >= 0, f"config/get 含 tui 段 — {tui.get('agent')}"
+            assert "tui" not in cfg, "TUI 已删除，config/get 不应再下发 tui 段"
     _run(inner())
 
 
@@ -130,27 +128,4 @@ def test_model回显切换与恢复(live_server):
                 assert r.get("error", {}).get("code") == -32602, f"空 model → -32602 — {r.get('error')}"
             finally:
                 await rpc.call("model/set", {"model": orig})  # 切回原值，不污染后续手工验证
-    _run(inner())
-
-
-def test_mode默认与切换持久(live_server):
-    async def inner():
-        async with websockets.connect(RPC_URL) as ws:
-            rpc = Rpc(ws)
-            sid = new_sid("mode")
-            r = await rpc.call("mode/get", {"session": sid})
-            assert r.get("result", {}).get("mode") == "plan", f"mode/get 默认 plan — {r.get('result')}"
-            r = await rpc.call("mode/set", {"session": sid, "mode": "execute"})
-            res = r.get("result", {})
-            assert res.get("mode") == "execute" and res.get("previous") == "plan" and res.get("notify") is True, \
-                f"mode/set → execute（带变更通知） — {res or r.get('error')}"
-            r = await rpc.call("mode/get", {"session": sid})
-            assert r.get("result", {}).get("mode") == "execute", f"模式跨调用持久 — {r.get('result')}"
-            r = await rpc.call("mode/set", {"session": sid, "mode": "execute"})
-            assert r.get("result", {}).get("changed") is False, f"同值切换 changed=false 不重发通知 — {r.get('result')}"
-            r = await rpc.call("mode/set", {"session": sid, "mode": "fly"})
-            assert r.get("error", {}).get("code") == -32602, f"非法 mode → -32602 — {r.get('error')}"
-            r = await rpc.call("mode/set", {"session": sid, "mode": "plan"})
-            assert r.get("result", {}).get("mode") == "plan" and r.get("result", {}).get("changed") is True, \
-                f"切回 plan — {r.get('result')}"
     _run(inner())

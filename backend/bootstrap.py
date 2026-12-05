@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent
 
 # ── 配置装配：唯一来源是 TOML（见 config.py）────────────────────────
-CFG, TUI, CFG_FILES = load_config(REPO_ROOT)   # 只读文件，无副作用
+CFG, CFG_FILES = load_config(REPO_ROOT)   # 只读文件，无副作用
 GW = CFG["gateway"]
 HOST = str(GW.get("host", "127.0.0.1"))
 PORT = int(GW.get("port", 8765))
@@ -28,7 +28,6 @@ WORKSPACE = Path(GW["workspace"]) if GW.get("workspace") else REPO_ROOT / ".agen
 HISTORY_DIR = Path(GW["history"]) if GW.get("history") else HERE / "history"
 
 DEFAULT_MODEL_ALIAS = str(CFG.get("default_model", ""))
-DEFAULT_MODE = str(CFG.get("default_mode", "plan"))
 
 log = logging.getLogger("verse-agent-rpc")
 

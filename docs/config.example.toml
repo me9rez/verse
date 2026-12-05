@@ -4,13 +4,12 @@
 # 字段名一律 snake_case；别名含 . 或 : 时表键加引号。
 
 default_model = "wb2api/cn:hy3"    # 必须是 [models] 里的别名
-default_mode  = "plan"             # plan | execute —— 新会话默认模式（每轮以指令注入）
 
 [gateway]
 host = "127.0.0.1"     # 改 0.0.0.0 前先想清楚安全边界
-port = 8765            # TUI 连接地址固定默认 ws://127.0.0.1:8765，改端口需同步 pnpm dev -- --url
-workspace = ""         # 空 → <repo>/.agent-sandbox（agent 工具工作区；不是沙箱，命令真跑）
-history   = ""         # 空 → <backend>/history（每 session 一个 JSONL）
+port = 8765            # 桌面端默认连 ws://127.0.0.1:8765；改端口需同步桌面端连接地址
+workspace = ""         # 空 → <repo>/.agent-sandbox（agent 工具工作区；文件工具锁这里，shell 默认 cwd 也在这里）
+history   = ""         # 空 → <backend>/history（每 session 一个快照目录）
 log_level = "INFO"
 
 [providers."wb2api"]

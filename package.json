@@ -1,56 +1,21 @@
 {
   "name": "verse",
-  "version": "0.0.1",
+  "version": "0.2.0",
   "private": true,
-  "description": "Verse",
-  "homepage": "https://github.com/me9rez/verse-tui-agent#readme",
-  "bugs": {
-    "url": "https://github.com/me9rez/verse-tui-agent/issues"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/me9rez/verse-tui-agent.git"
-  },
+  "description": "Verse · 桌面端 AI 队友工作台（MyGo + Vue 3 + Strands Harness 后端）",
   "type": "module",
-  "bin": {
-    "verse": "dist/terminal.mjs"
-  },
   "scripts": {
-    "dev": "node src/cli/terminal.ts",
-    "test": "vitest run",
-    "smoke": "vitest run test/smoke.test.ts",
-    "shot": "node src/cli/shot.ts",
-    "rpc": "vitest run test/rpc.test.ts",
-    "model": "vitest run test/model.test.ts",
-    "open": "vitest run test/open.test.ts",
-    "effort": "vitest run test/effort.test.ts",
-    "theme": "vitest run test/theme.test.ts",
-    "image": "vitest run test/image.test.ts",
-    "hotkeys": "vitest run test/hotkeys.test.ts",
-    "complete": "vitest run test/complete.test.ts",
-    "build": "tsdown",
+    "desktop": "pnpm --dir desktop app",
+    "desktop:web": "pnpm --dir desktop dev",
+    "desktop:build": "pnpm --dir desktop app:build",
+    "desktop:test": "pnpm --dir desktop test",
+    "desktop:typecheck": "pnpm --dir desktop typecheck",
+    "test": "pnpm --dir desktop test",
+    "typecheck": "pnpm --dir desktop typecheck",
     "backend": "cd backend && uv run python rpc_server.py",
-    "config-test": "cd backend && uv run pytest tests/test_config.py -q",
     "test:backend": "cd backend && uv run pytest -q",
-    "typecheck": "tsc -p tsconfig.json",
     "typecheck:backend": "cd backend && uv run pyright",
-    "lint:backend": "cd backend && uv run ruff check .",
-    "sessions": "vitest run test/session.test.ts"
+    "lint:backend": "cd backend && uv run ruff check ."
   },
-  "license": "MIT",
-  "dependencies": {
-    "@simon_he/vue-tui": "^1.1.11",
-    "vue": "^3.5.43"
-  },
-  "devDependencies": {
-    "@types/node": "^26.6.2",
-    "tsdown": "^0.23.0",
-    "typescript": "^7.0.2",
-    "vitest": "^5.0.1"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild"
-    ]
-  }
+  "license": "MIT"
 }

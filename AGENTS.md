@@ -1,180 +1,139 @@
 # AGENTS.md
 
-给在这个仓库里干活的 AI 编码代理的工作约定。**先读这一份，再读 `README.md`（用法与实测结论）
-和 `docs/architecture.md`（方向决策，本仓库的 single source of truth）**，然后动手。
+给在这个仓库里干活的 AI 编码代理的工作约定。先读这一份，再读 `README.md`（用法）和
+`docs/architecture.md`（协议与取舍），然后动手。
 
 ## 1. 这是什么
 
-Verse —— 用 Vue 3 + `@simon_he/vue-tui` 搭的**终端流式 agent TUI**，单仓两半：
+Verse 是一个 **Grok Bot 式桌面 AI 队友工作台**：MyGo（Go + 系统 webview）外壳 + Vue 3 页面，
+共用一个 **Python agent 后端**（Strands Harness SDK）。
 
-| 半边 | 位置 | 职责 |
+| 部分 | 位置 | 职责 |
 |---|---|---|
-| TUI | `src/`（TypeScript） | 渲染、键盘/版面、会话落盘与重放、协议客户端 |
-| 唯一 agent 后端 | `backend/`（Python） | 协议分发、Strands Harness SDK harness、工具执行、会话历史 |
+| 桌面前端 | `desktop/`（Go + Vue 3） | MyGo 窗口/菜单/后端自启；Bot/线程/消息/工具卡/主题；JSON-RPC 客户端 |
+| 唯一 agent 后端 | `backend/`（Python） | 协议、Strands harness、工具执行、会话历史、Bot 配置 |
 
-两条铁律（改了就是方向错误，先改 `docs/architecture.md` 并确认）：
+三条铁律：
 
-1. **所有 agent 能力只在 `backend/` 里用 Strands Harness SDK（`strands-harness`）开发**，TS 侧不再新增任何 agent 逻辑；
-2. **`rpc`（`backend/rpc_server.py`）是唯一真实 agent 后端**，`mock` 永久保留为离线测试夹具。
+1. **所有 agent 能力只在 `backend/` 用 Strands Harness SDK 开发**；`desktop/src/` 不写工具执行、
+   上下文拼接、提示词管理。
+2. **`rpc`（`backend/rpc_server.py`）是唯一真实后端**，桌面端只消费协议；没有 mock 前端入口。
+3. **改文件用编辑器/patch 工具**，不要用 shell 重定向或 PowerShell `Set-Content` / `WriteAllLines`
+   重写文件（会改编码与换行符，git 会看到整文件重写）。
 
 ## 2. 环境与命令
 
-要求 **Node ≥ 22.18**（`node` 直接跑 `.ts`，靠内置类型剥离，**没有打包器、没有构建步骤**），包管理用 **pnpm**；
-后端是 **uv** 项目，要求 Python ≥ 3.11。首次：`pnpm install` + `cd backend && uv sync`。
+- Node.js ≥ 22、pnpm；Go ≥ 1.27；Python ≥ 3.11 + uv。
+- 根目录没有前端依赖，桌面端依赖在 `desktop/package.json`。
 
-| 命令 | 作用 | 需要后端 | 需要 TTY |
-|---|---|---|---|
-| `pnpm dev` | 交互式 TUI（flag 必须写成 `pnpm dev -- --rpc`，pnpm 会吞 flag） | 否（mock） | **是** |
-| `pnpm dev -- --list-sessions` | 列出落盘会话后退出（无头可用） | 否 | 否 |
-| `pnpm backend` | 起唯一后端 `ws://127.0.0.1:8765` | — | 否 |
-| `pnpm typecheck` | `tsc -p tsconfig.json`（当前 **0 报错**，是硬门禁） | 否 | 否 |
-| `pnpm typecheck:backend` | pyright 检查 `backend/`（当前 **0 报错**；配置在 `backend/pyproject.toml` `[tool.pyright]`，走 uv venv） | 否 | 否 |
-| `pnpm lint:backend` | ruff 检查 `backend/`（当前 **0 报错**；`[tool.ruff]` 的 `src` 让本地模块按第一方排序） | 否 | 否 |
-| `pnpm build` | tsdown 编译 `src/cli` 两个入口 → `dist/`（`bin: verse`，带 shebang） | 否 | 否 |
-| `pnpm smoke` | vitest：渲染 / 流式 / 折叠 / 颜色 / 落盘（离线 mock） | 否 | 否 |
-| `pnpm sessions` | vitest：会话落盘 / 读回 / 重放 / 记录器（临时目录） | 否 | 否 |
-| `pnpm complete` | vitest：slash 补全按键链路（离线 mock） | 否 | 否 |
-| `pnpm config-test` | pytest：TOML 配置深合并 / 脱敏 / 坏文件回退（离线） | 否 | 否 |
-| `pnpm rpc` | vitest：TUI ↔ 后端真实链路（**打真模型**） | **是** | 否 |
-| `pnpm model` | vitest：`/model` 选择器（**打真模型**） | **是** | 否 |
-| `pnpm open` | vitest：`/open` 会话选择器（离线 mock + 临时会话目录） | 否 | 否 |
-| `pnpm effort` | vitest：`/effort` 思考强度命令（离线 mock） | 否 | 否 |
-| `pnpm theme` | vitest：`/theme` 主题命令（离线 mock + 内置主题表） | 否 | 否 |
-| `pnpm image` | vitest：Alt+V 剪贴板贴图（离线 mock + 能力门控） | 否 | 否 |
-| `pnpm hotkeys` | vitest：Alt+M/Alt+E 快捷键 + 状态栏 usage 格式化（离线） | 否 | 否 |
-| `pnpm test:backend` | pytest 全量（protocol + agent + switch，agent/switch 打真模型） | 自拉或复用 8765 | 否 |
-| `pnpm test` | vitest 全量（含 rpc / model，**必须先起后端**） | **是** | 否 |
-| `pnpm shot` | 把跑完的 buffer 渲成带色 HTML 出图 | 否 | 否 |
-| `node src/probes/<name>.ts` | 跑一次性探针（库行为/排版的实测现场） | 视探针 | 否 |
+| 命令 | 作用 |
+|---|---|
+| `pnpm --dir desktop install` | 安装桌面端依赖（首次） |
+| `pnpm desktop` | 构建前端 + `go run` 启动 MyGo 窗口（8765 没起时自动拉起 backend） |
+| `pnpm desktop:web` | 只起 Vite（5180，配合 `MYGO_DEV_URL`） |
+| `pnpm desktop:build` | 打包 `desktop/build/verse-desktop.exe` |
+| `pnpm desktop:typecheck` | `vue-tsc --noEmit` |
+| `pnpm desktop:test` | 桌面端 vitest（markdown/sessions/bots/format，离线） |
+| `pnpm backend` | 单独起后端 `ws://127.0.0.1:8765` |
+| `pnpm test:backend` | 后端 pytest 全量（含真模型用例，需要可用 provider） |
+| `pnpm typecheck:backend` | pyright（0 错是硬门禁） |
+| `pnpm lint:backend` | ruff（0 错是硬门禁） |
 
-改完东西的验收口径（本仓库一直按这个来）：**`pnpm typecheck` 0 错 + 受影响的套件全绿**（后端改动还要
-`pnpm typecheck:backend` 与 `pnpm lint:backend` 0 错）。
-只碰文档时例外。后端改动至少跑 `pnpm config-test`；碰协议/会话/工具就跑 `pnpm rpc` + 对应 pytest。
-`rpc` / `model` / `test:backend` 的 agent 用例是**真调用模型端点**的，连跑会撞上游 RPM 限流
-（转写里出现 `[RPC 错误]`）——等一分钟单跑一次即可，不要误判成代码坏了，也不要为此改断言。
+验收口径：**`pnpm desktop:typecheck` 0 错 + 受影响套件全绿**；后端改动再加 pyright/ruff。
+只碰文档时例外。真模型用例撞上游限流时等一分钟单跑，不要改断言。
 
 ## 3. 架构与依赖方向
 
 ```
-src/cli → src/ui → src/session → src/transcript → src/core      （test/ 与 probes/ 只经 AppApi 触碰界面）
+desktop/src/App.vue
+  → state.ts → rpc.ts → backend/rpc_protocol.py
+  → components/*（只渲染，不直接发请求）
 ```
 
-单向、无环。新增模块时把它放进对应域，**不要引入反向依赖**（例如 `transcript` 里 import `ui`）。
+后端内部单向无环：
 
-| 目录 | 内容 |
-|---|---|
-| `src/cli/` | 可执行入口：`terminal.ts`（交互 TUI）、`shot.ts`（出图） |
-| `src/ui/` | `App.ts`（装配层：props / hook 串联 / 4 个 `TRenderPlane` 外壳 / `AppApi`）、`hooks/`（11 个组合式函数，无渲染）、`components/`（8 个渲染子组件，含两列右列的 `TipsColumn`）、`layout.ts`（版面坐标）、`texts.ts`（命令表与文案） |
-| `src/session/` | 接缝 `seam.ts` + 实现 `mock.ts` / `rpc.ts` + `sink.ts`（事件→转写分组）+ `persist/`（落盘） |
-| `src/transcript/` | 转写域：`LineStream` + `TranscriptStore`（分组、可见行过滤、版本号） |
-| `src/core/` | 底座：`config.ts`（gateway 客户端）、`theme.ts`、`syntax.ts`、`text.ts`、`html.ts`、`brand.ts` |
-| `src/probes/` | 一次性探针：摸库行为 + 排版回归，**不是测试套件**，可随时新增 |
-| `test/` | vitest 套件（根目录，6 个文件），断言真事 |
-| `backend/` | 入口 `rpc_server.py` + **协议 SSOT 在 `rpc_protocol.py` 的模块 docstring** + `bootstrap`/`config` + `harness`（Strands 装配）+ `thinking`/`images`/`modes`/`projection`（纯域）+ `sandbox`（工作区文件边界）+ `runtime`（状态）+ `turn`（轮次 + 事件映射）+ `methods_*`（方法）+ `dispatch`/`server`（分发与传输）+ `tests/`（pytest） |
+```
+rpc_server → server → dispatch → methods_* → {turn, runtime} → harness
+  → {bootstrap, config, projection, sandbox, botconfig}
+```
 
-`backend/` 内部同样单向无环：`rpc_server → server → dispatch → methods_* → {turn, runtime} → harness →
-{bootstrap, config, projection, sandbox}`；`rpc_protocol`（信封/错误码/每连接发送口 `Conn`）只被只读引用。
-会话侧是「一个 session 一个 `strands.Agent`」：Agent 自带历史，`SnapshotSessionManager` 按 sid 落盘/恢复
-（`HISTORY_DIR/session/<sid>/...`），切换模型清空内存里的 Agent 即可。
-**纯域（`rpc_protocol`/`images`/`thinking`/`modes`/`projection`/`sandbox`/`harness`）不许有导入期副作用**
-（不 chdir、不建目录、不打网络），`bootstrap.init()` 是唯一允许 chdir 的地方——
-`backend/tests/test_unit_purity.py` 守着这条，它是「纯逻辑能离线断言」的前提（改坏了会立刻变红）。
+`rpc_protocol`（信封/错误码/`Conn`）只被只读引用。纯域模块（`rpc_protocol`、`images`、
+`thinking`、`modes`、`botconfig`、`projection`、`sandbox`、`harness`）**导入期不得有副作用**
+（不 chdir、不建目录、不打网络）；`bootstrap.init()` 是唯一允许 chdir 的地方，由
+`backend/tests/test_unit_purity.py` 守着。
 
-## 4. 落点速查：想加东西改哪里
+### 会话
 
-| 想加什么 | 改哪里 | 不要碰 |
+一个 session 一个 `strands.Agent`。历史用
+`SnapshotSessionManager(session_id, storage=LocalFileStorage(HISTORY_DIR), save_latest_on="message")`
+落盘到 `backend/history/session/<sid>/`，构造 Agent 时自动恢复；切换模型/配置时丢 Agent 即可，
+磁盘历史不动。
+
+### Bot 配置
+
+桌面端每个 Bot 的配置经 `session/configure` 下发：
+
+- `instructions`：Bot 角色，只追加在固定领域指令之后（不覆盖工作区边界/语言规则），≤4000 字。
+- `skills`：内联 Agent Skill（name 必须 kebab-case，description ≤800，instructions ≤20000，最多 20）。
+- `mcp_servers`：标准 mcpServers（stdio `command/args/env/cwd` 或 HTTP `url/headers`，最多 20）。
+
+`botconfig.py` 做纯域校验；`runtime.RT.configs` 是唯一写点。配置变化时 shutdown 旧 Agent
+（MCP 子进程一起收掉），下一轮按新配置重建。
+
+### 工具
+
+`harness.build_agent` 开放 harness 全套工具：`shell`、`read`、`write`、`edit`、`web_fetch`、
+`web_search`（Exa）、`programmatic_tool_caller`、`subagent`，外加 SDK `Todos()` 的 `todo_write`。
+
+- 文件工具由 `WorkspaceSandbox` 锁在 workspace；拒绝越界与符号链接逃逸。
+- `shell`/代码执行默认 `cwd=workspace`，但以当前用户权限运行，**没有 OS 级隔离**。
+- MCP 命令同样以当前用户权限启动；env/headers 在 localStorage 明文保存。
+
+## 4. 落点速查
+
+| 想改什么 | 改哪里 | 不要碰 |
 |---|---|---|
-| 新的 slash 命令 | `src/ui/texts.ts` 的 `COMMANDS`（**唯一数据源**，`/help` 与 `/` 补全都从它派生）+ `src/ui/hooks/useSlashCommands.ts` 的分发分支 + 一个 test | 别在别处再抄一份命令文案 |
-| 新工具 / 新 agent 能力 | `backend/harness.py` 的 `build_agent(...)`（`create_harness` 的 `builtin_tools` / `tools`；配置相关再加 `bootstrap`/`config.py`） | 协议、前端（工具行自动出现） |
-| 新模型 / provider | `~/.verse/config.toml` 的 `[providers.*]` / `[models.*]` | 协议、事件模型 |
-| 新交互能力（审批、diff 预览…） | 新事件 type + `rpc_protocol.py`（事件/错误码）+ 落一个 `methods_*.py` 处理器并在 `dispatch.py` 注册 + 前端 `TurnSink` 映射 | 已有字段语义与「一轮一个终态」 |
-| 新配置项 | `backend/config.py` 的 `DEFAULTS` / `DEFAULT_TUI` + `docs/config.example.toml` / `docs/tui.example.toml` + `README` 配置表 | — |
-| 新 markdown 语法 | 内联改 `src/transcript/markdown.ts` 的 `inlineSegments`，块级改 `src/transcript/store.ts` 的 `classOf`，并在 `src/probes/mdline.ts` 补一条能变红的断言 | 别让 `classOf` 变成有状态的（围栏翻转只在 `commit()` 里做，它会被未完成行的每个增量调用） |
-| 新排版/配色 | `src/core/theme.ts`（hex 单源）+ `src/transcript/store.ts`，并同步仓库根 **`DESIGN.md`**（`node src/probes/theme-tokens.ts` 守着 theme.ts / `backend/theme.py` / DESIGN.md 三方逐项同值） | 别在组件里散写颜色，也别让文档与 `palette` 漂移 |
-| 新主题 token / 主题行为 | 后端 `backend/theme.py` 的 `DARK`/`LIGHT`/`TOKENS`（唯一基准）+ 前端 `src/core/theme.ts` 的 `THEME_TOKENS`/`DEFAULT_THEME`/`derive()` 映射；协议 `rpc_protocol.py` 的 `theme/list`·`theme/set` + `methods_theme.py` 处理器 | Kimi 的 19 个 token 名是「主题文件互通」的前提，别改名；语法色只能按 `derive()` 的规则派生，别引入体系外的色 |
+| 桌面 UI / 交互 | `desktop/src/App.vue` + `components/` + `styles.css` | 不在组件里直接发 RPC，统一走 `state.ts` |
+| Bot 档案 / Skills / MCP 编辑 | `desktop/src/bots.ts`、`BotDialog.vue`、`state.ts` 的 `botPayload()` | 配置只走 `session/configure` |
+| 新 RPC 方法 / 事件 | `backend/rpc_protocol.py`（SSOT）+ `methods_*.py` + `dispatch.py` | 已有字段语义与「一轮一个终态」 |
+| 模型 / provider | `backend/config.py` + `~/.verse/config.toml` 的 `[providers.*]`/`[models.*]` | 不把 key 下发前端 |
+| 新工具 / agent 能力 | `backend/harness.py` 的 `build_agent(...)` | 不在前端实现工具 |
+| 新配置项 | `backend/config.py` 的 `DEFAULTS` + `docs/config.example.toml` + README | `config/get` 必须脱敏 |
+| 主题 token | `backend/theme.py` 的 `DARK`/`LIGHT`/`TOKENS` + 桌面端 palette | token 名与 Kimi 对齐，不改名 |
 
-`src/core/config.ts` 的 `BUILTIN_CONFIG` 必须与 `backend/config.py` 的 `DEFAULTS` **同值**：前端在 gateway
-连不上时用它兜底（保住离线 mock）。两边改一边就是漂移——`/env` 的「配置文件」行能发现（有 sources 才说明读到真配置）。
+## 5. 前端约定
 
-## 5. 硬性规则（违反即返工）
+- **协议字段别写错**：工具输出事件是 `tool_line` 的 `text`，不是 `line`。
+- **响应式要改数组元素本身**：`session.turns.push(raw)` 后直接改 `raw` 不会触发 Vue 渲染；
+  必须改 `session.turns[len - 1]` 的响应式代理。
+- **Bot 配置变更要清缓存**：`configured` map 的 key 是完整 payload（instructions + skills + MCP），
+  不能只比 instructions；Bot 编辑后清掉相关会话的 key，下一轮重新下发。
+- **错误要可见**：`session/configure` 失败时 toast 并中止本轮，不能静默降级发送。
+- 不要在 UI 文案里暴露内部实现细节；面向用户只说产品行为。
 
-- **❌ 在 `src/` 里写工具执行、上下文拼接、提示词管理** —— 这些属于后端 harness。
-- **❌ 从前端直连模型端点**（历史 `live`/`ai` 两条路即因此被删除）；密钥只存在于后端 `config.toml` 与后端进程。
-- **❌ 在协议里传 provider 密钥**：`config/get` 只回 `***set***` | 空串，明文永不下发。
-- **❌ 引入第二个后端进程 / 第二套会话存储。**
-- **协议只加不改**：新事件类型可以加（客户端忽略未知 type），已有字段语义不改；**一轮恰好一个终态**（result 或 error）。
-- **前端不读任何配置文件与业务环境变量**（唯一 `VERSE_HOME` 换数据目录）；要新配置项就加进 TOML + `config/get`。
-- **主题文件只由后端读**：`<VERSE_HOME>/themes/*.json`（见 `backend/theme.py`），前端拿 `theme/list` 下发的
-  解析结果上色；CSS/组件里不许出现裸 hex（色值只在 `theme.ts` + `DESIGN.md`）。未知主题名回 -32602。
-- **测试不许往仓库写数据**：`test/smoke|sessions|open` 用 `setSessionDir(临时目录)`，`rpc|complete|model|probes` 传 `persist: false`。
-  产物一律落 `./.artifacts/`（已 gitignore）。
-- **密钥、真实账号信息（昵称/uid/邮箱/端点 token）绝不进代码、测试、文档、示例或 git 历史**；示例数据用中性占位名。
-- **不要把端口从 `127.0.0.1` 改出去**（当前协议无鉴权，回环假设是安全边界的一部分）。
+## 6. 后端约定
 
-## 6. 代码约定
+- 协议字段只加不改；旧客户端行为保持兼容。
+- `config/get` 永不下发明文 key；`sanitize()` 是唯一出口。
+- 端口只允许 `127.0.0.1`。
+- 测试不往仓库写数据：pytest 用 `tmp_path` / `VERSE_HOME` 临时目录；桌面测试用临时 localStorage。
+- 大改动先写方案到 `.hermes/plans/YYYY-MM-DD_HHMMSS-slug.md`。
+- **不要自作主张 commit / push / 重写历史**；用户明确说提交时才做。
+- 提交信息用中文 conventional commits：`feat(desktop)` / `fix(backend)` / `docs` / `refactor` /
+  `test` / `chore`。
 
-- **注释用中文，说明「为什么」和实测依据**，不要复述代码。仓库的注释密度是刻意的，请保持。
-- **Node 类型剥离的限制**：不能写构造函数参数属性（`constructor(private x: T)` → `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`），
-  字段先声明再在构造函数里赋值；import 一律带 `.ts` 扩展名；`verbatimModuleSyntax` 生效，只作类型的导出必须 `import type` / `export type`。
-- **样式表要强类型**：`src/core/theme.ts` 的 `styles` 不要标成 `Record<string, Style>`，否则拼错的键运行时拿到
-  `undefined` → 那一行**静默不上色**（有 3 个历史案例）。用 const + 字面量推导。
-- **纯函数里不放副作用状态**：markdown 围栏（` ``` `）的开关只在 `commit()`（封行）里翻转，`classOf()` 必须保持纯——
-  它对未完成行的每个流式增量都会调，放这里会被翻转奇偶次。
-- **折叠规则**（手风琴）只落一处：`TranscriptStore.soloExpand()` + `src/session/sink.ts` 的四处调用点；
-  折叠是**数据源过滤**（`visibleEntries()`），不是像素隐藏，`rowCount()/getRow()` 都走过滤后的行。
-- **给库腾位置**：输入行与 `/` 补全弹窗必须挂在 `TRenderPlane plane="overlay"`；`TBox` 的内容要做成 children
-  （兄弟节点会被盒体填充覆盖）。这些不是风格偏好，是实测结论。
-- **两列布局的开关与列宽只在 `layout.ts`**：`TWO_COL_MIN`（开两列的终端最小宽度，90）与 `TIPS_COLS`
-  （右列整块宽度，34）是唯一来源，组件里不许再写宽度数字；右列（竖线 + 模式区 + Tips + 快捷键）挂 **chrome plane**
-  （文案全静态，不跟流式高频重绘），竖线是右列的一部分、**整列用一个多行 `TText`** 画（库没有竖向 divider，
-  见 README 踩坑条）。按列号写断言必须用 `cellWidth()` 累加，不能用字符串下标（中文占 2 列）。
-- **数组/对象的响应式要真响应式**：跨组件共享的配置必须是 `ref`（`src/core/config.ts` 曾用普通 `let` 导致
-  `computed` 永久缓存空数组，`/model` 误判 `[models] 为空`）。
-- 改界面文案先看 `src/ui/texts.ts` 有没有现成常量；噪音文案（「（点我展开）」之类）不要加。
-- **UI 按域分治**：`src/ui/hooks/` 只放无渲染的组合式函数，`src/ui/components/` 只放渲染子组件，`App.ts`
-  只做装配（props → hook 串联 → plane 外壳 → 子组件 → `AppApi`）。`useTerminal()` 全仓只在
-  `hooks/useShell.ts` 调**一次**：`TRenderPlane` 是 `inject` 作用域边界，在 plane 内部再调会拿到 plane 版
-  scheduler（只标脏那一个 plane）；其余 hook/组件统一收 `invalidate: () => void` 参数，hook 之间按拓扑序
-  传参注入，不引 provide/inject。`components/` 之间不互相 import（跨域成员由 App 用 `TRenderPlane` 装）。
-- **状态栏窄终端裁切按优先级来**：`hooks/useStatusBar.ts` 的 `PRIO` 表决定先丢谁（cwd → cache →
-  耗时 → ctx → in/out → 模型名 → tools → 思考强度 → harness → 会话名），左右两段**一起**参与裁切，phase 段保底；
-  左段不显示模式（右段会话 label 已带），别把 `rpc`/`mock` 抄回左段。
-  别退回「只丢左段」——右段（usage）变长会把模型段与 harness 段一起带走，`pnpm rpc` 在 100 列下正是守这两段。
+## 7. Windows 注意
 
-## 7. 测试纪律
+- Bash 工具走 PowerShell 7；丢弃输出用 `| Out-Null`，不要 `>nul`（会创建文件）。
+- 改文件用编辑器/patch 工具，避免编码与换行被 shell 重写。
+- 桌面壳关闭时要回收后端：Windows 用 `taskkill /T`；开发时用 `MYGO_DEV_URL` 指 Vite。
+- 剪贴板读图走 PowerShell `Get-Clipboard -Format Image`（如果以后加桌面贴图能力）。
 
-- **断言事实，不采信自述**：断言真实字节 / 真实文件 / 真实 buffer（`api.screenText()`、`api.getRow()`、`store.entries`），
-  不接受「函数被调用过」。折叠状态读**行数据**而不是屏幕像素（像素受视口/滚动影响，会 flaky）；
-  「真的画上屏了」另用 `screenText()` 断言，两者分开。
-- 用 `expect.soft` 写「软断言」：单条失败不阻断，最后统一算账，报告写进 `.artifacts/*-report.json`。
-- 前端套件之间**串行**（`vitest.config.ts` 里 `fileParallelism: false`，各套件会各起一个 TUI 实例）——别为提速开并行。
-- 每个新行为配一个能变红的断言；先写 RED（证明现状不满足）再实现，是这里的习惯。
-- 探针（`src/probes/*.ts`）用于一次性摸清库行为，结论要写回注释或 README；探针挂了不用当门禁。
+## 8. 文档
 
-## 8. 提交与文档
+- `README.md`：安装、启动、配置、架构速览。
+- `docs/architecture.md`：协议、数据流、工具、会话与前端结构。
+- `docs/grok-bot.md`：Grok Bot 调研与能力差距。
+- `desktop/README.md`：MyGo 外壳、开发模式、Bot Skills/MCP 配置。
 
-- **提交信息用中文 conventional commits**，scope 取既有词汇：`feat(tui)`/`fix(probe)`/`test(frontend)`/`refactor(backend)`/
-  `docs`/`chore`/`build`/`style(tui)`。标题写清「改了什么 + 为什么」，允许带 `——` 补充。
-- 行为/命令/断言数变化时**同步 README**（快速开始、命令表、测试表、断言块）；方向性变化先改 `docs/architecture.md`。
-- **别自作主张 commit / push / 重写历史**，除非用户明确要求。
-- 大改动（新功能、跨层重构、协议变更）**先写技术方案**到 `.hermes/plans/YYYY-MM-DD_HHMMSS-slug.md`
-  （目标 / 现状带 `file:line` / 架构与数据流 / 逐任务可照抄的实现与验证命令 / 测试对照 / 风险），**给用户过目后再动手**。
-  小改动不需要。（`.hermes/` 已 gitignore，方案只存本地。）
-
-## 9. 已知坑（详见 README「踩过的坑」，这里只列高频）
-
-- 无 TTY 直接拒绝启动 TUI（除 `--list-sessions`）：无头验证走 `pnpm smoke` / `pnpm shot`。
-- `pnpm dev` 的 flag 必须 `pnpm dev -- <flag>`。
-- `bash` 工具必须设输出上限并杀进程树（曾因 MSYS `find` 全盘遍历 + 每行都进响应式 store 饿死事件循环）；
-  Windows 上只等 `'close'` 杀不掉孙子进程，要 `taskkill /T /F`。
-- 该仓库运行在 Windows 上（git-bash 执行）：**改文件用编辑器/patch 工具**，不要用 shell 重定向或
-  PowerShell `Set-Content` / `WriteAllLines` 重写文件（会改编码与换行符，git 看到整个文件被重写）。
-- 会话文件是**明文**（`.verse-sessions/`、`backend/history/` 均已 gitignore）；别把不该落盘的东西粘进对话。
-  后端历史是 Strands 快照（`backend/history/session/<sid>/...snapshot_latest.json`，`save_latest_on="message"`）；
-  Alt+V 贴的图片以 bytes 随快照落盘并在后续轮次重发——多图长对话会显著膨胀 token。
-- 图片走「事实 + 投影」模型（`backend/projection.py`）：会话存原图为唯一事实源，非 image_in 模型在
-  请求发出前投影为**确定性文本占位符**（内容哈希派生，逐字节稳定保前缀缓存）；image_in 模型恒等投影。
-  投影函数禁止加入位置/时间等请求态信息——会打爆上游 prompt cache。
-- Windows 剪贴板读图走 PowerShell `Get-Clipboard -Format Image`（`src/ui/clipboard.ts`）：约定无图输出
-  `NO-IMAGE`；子进程必须 `windowsHide + maxBuffer 上限 + timeout`（同上条杀进程纪律）。
-- `tsc` 的报错就是门禁（当前 0 错）；`docs/architecture.md` §10 里那条「probes/complete.ts 有遗留报错」的记录已过时。
+文档改动与代码同批提交；不要让 README 再出现 TUI 命令或 `src/` 路径。

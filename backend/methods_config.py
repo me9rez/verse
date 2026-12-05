@@ -16,7 +16,7 @@ from rpc_protocol import Conn
 
 async def h_config_get(conn: Conn, rid: Any, params: dict) -> None:
     """脱敏配置视图 + 实际读到的 toml 绝对路径。"""
-    view = sanitize(bootstrap.CFG, bootstrap.TUI)
+    view = sanitize(bootstrap.CFG)
     view["thinking"] = {"effort": runtime.RT.effort}   # 前端重连后恢复档位显示（不进 toml，非配置）
     await conn.reply(rid, {"config": view, "sources": bootstrap.CFG_FILES})
 

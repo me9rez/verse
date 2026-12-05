@@ -7,9 +7,6 @@
   - 同一会话跨轮复用同一个 Agent（历史、状态都在它身上，并发由 dispatch 的忙门挡住）；
   - 跨连接/跨进程恢复由构造 Agent 时自动读快照完成（磁盘目录 = bootstrap.HISTORY_DIR）；
   - 切换模型清空缓存 = 下次访问时按新模型重建；磁盘历史不受影响。
-
-plan/execute 模式不再有框架 session state，改为 RT.modes 里的逐会话值 + 下一轮指令注入
-（见 modes.py）；mode/set 置一次性的 notices 标记，turn 消费后清除（同旧版 notify 语义）。
 """
 from __future__ import annotations
 
@@ -19,22 +16,21 @@ from typing import Any
 
 import bootstrap
 import harness
-import modes
 import thinking
+from botconfig import BotConfig
 
 log = logging.getLogger("verse-agent-rpc")
 
 
 @dataclass
 class Runtime:
-    """当前模型/provider/思考档位 + 每会话 Agent 与模式。"""
+    """当前模型/provider/思考档位 + 每会话 Agent。"""
 
     model: str                              # 当前 model 的权威回显（initialize.result.model）
     provider: str = ""                      # 当前 provider 表名
     effort: str = ""                        # 当前思考档位（空 = 不向端点发思考参数）
     agents: dict[str, Any] = field(default_factory=dict)    # sid → strands.Agent
-    modes: dict[str, str] = field(default_factory=dict)     # sid → plan|execute
-    notices: set[str] = field(default_factory=set)          # sid：下一轮要带 [Mode changed]
+    configs: dict[str, BotConfig] = field(default_factory=dict)  # sid → Bot 角色/Skills/MCP
 
 
 RT = Runtime(model=bootstrap.DEFAULT_MODEL_ALIAS)
@@ -54,8 +50,12 @@ def agent_for(sid: str):
     ensure_agent()
     agent = RT.agents.get(sid)
     if agent is None:
+        cfg = get_bot_config(sid)
         _, agent, _, pname = harness.build_agent(
-            bootstrap.CFG, RT.model, bootstrap.WORKSPACE, bootstrap.HISTORY_DIR, sid)
+            bootstrap.CFG, RT.model, bootstrap.WORKSPACE, bootstrap.HISTORY_DIR, sid,
+            extra_instructions=cfg.instructions,
+            skills=cfg.skills,
+            mcp_servers=cfg.mcp_servers)
         RT.agents[sid] = agent
         RT.provider = pname
     return agent
@@ -71,38 +71,44 @@ def set_model(model_ref: str) -> str:
     harness.build_model(bootstrap.CFG, model_ref)
     RT.model, RT.provider = model_ref, pname
     RT.effort = thinking.calibrate(bootstrap.CFG, RT.model, RT.effort)   # 新模型不支持当前档位时回落
-    RT.agents.clear()
+    for sid in list(RT.agents):
+        _drop_agent(sid)
     return pname
 
 
+def _drop_agent(sid: str) -> None:
+    """丢 Agent 时顺手 shutdown：MCP stdio 子进程要跟着收掉，别留孤儿。"""
+    agent = RT.agents.pop(sid, None)
+    if agent is None:
+        return
+    try:
+        agent.shutdown()
+    except Exception:
+        log.debug("会话 %s 的 Agent shutdown 失败（忽略）", sid, exc_info=True)
+
+
 def reset_session(sid: str) -> None:
-    """丢弃该会话的服务端内存状态（Agent 与模式；磁盘历史保留）。"""
-    RT.agents.pop(sid, None)
-    RT.modes.pop(sid, None)
-    RT.notices.discard(sid)
+    """丢弃该会话的服务端内存状态（Agent、Bot 配置；磁盘历史保留）。"""
+    _drop_agent(sid)
+    RT.configs.pop(sid, None)
 
 
-def default_mode() -> str:
-    mode = str(bootstrap.DEFAULT_MODE)
-    return mode if modes.is_valid(mode) else "plan"
+def get_bot_config(sid: str) -> BotConfig:
+    """该会话的 Bot 配置（空 = 默认 harness 指令、无 skills / MCP）。"""
+    return RT.configs.get(sid, BotConfig())
 
 
-def get_mode(sid: str) -> str:
-    """该会话的模式（未显式设置过 = config 的 default_mode）。"""
-    return RT.modes.get(sid) or default_mode()
+def set_bot_config(sid: str, config: BotConfig) -> bool:
+    """设置/清空 Bot 配置；有变化就丢弃该会话 Agent，下一轮按新配置重建。
 
-
-def set_mode(sid: str, mode: str) -> None:
-    """切该会话 plan/execute；非法值抛 ValueError（调用方转 -32602）。"""
-    if not modes.is_valid(mode):
-        raise ValueError(f"mode 必须是 {'/'.join(modes.VALID_MODES)}（收到 {mode!r}）")
-    RT.modes[sid] = mode
-    RT.notices.add(sid)
-
-
-def take_mode_notice(sid: str) -> bool:
-    """取走「下一轮要带 [Mode changed]」标记（取一次即清）。"""
-    if sid in RT.notices:
-        RT.notices.discard(sid)
-        return True
-    return False
+    返回是否真的发生了变化（同值不重建，避免无意义地丢掉内存里的 Agent）。
+    """
+    previous = get_bot_config(sid)
+    if config == previous:
+        return False
+    if config.configured:
+        RT.configs[sid] = config
+    else:
+        RT.configs.pop(sid, None)
+    _drop_agent(sid)
+    return True

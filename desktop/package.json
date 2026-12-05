@@ -1,0 +1,29 @@
+{
+  "name": "verse-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Verse 桌面端：MyGo 外壳 + Vue 3 聊天界面",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "postbuild": "node scripts/touch-dist.mjs",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest run",
+    "app": "pnpm build && go run .",
+    "app:build": "pnpm build && go build -trimpath -o build/verse-desktop.exe ."
+  },
+  "dependencies": {
+    "vue": "^3.5.47"
+  },
+  "devDependencies": {
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@fontsource-variable/noto-sans-sc": "^5.3.1",
+    "@fontsource-variable/schibsted-grotesk": "^5.3.0",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.4.0"
+  }
+}

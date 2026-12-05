@@ -10,7 +10,7 @@
   - 模型消息：{"message": {"role":"assistant",...}} → thinking_end
   - 终态：{"result": AgentResult}（AgentResultEvent）→ 文本兜底 + usage 映射。
 
-图片与模式在发送前拼进这一轮的输入；会话事实源（Agent 历史/快照）不在这里改写。
+图片在发送前拼进这一轮的输入；会话事实源（Agent 历史/快照）不在这里改写。
 """
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ from typing import Any
 import bootstrap
 import harness
 import images as images_domain
-import modes
 import runtime
 import thinking
 from rpc_protocol import Conn
@@ -241,8 +240,7 @@ async def stream_turn(conn: Conn, session: str, prompt: str,
 
     images_omitted = (len(images)
                       if images and not images_domain.accepts(bootstrap.CFG, runtime.RT.model) else 0)
-    # 模式指令拼进这一轮的用户输入（plan/execute 的下一轮生效语义）
-    text = modes.with_instruction(prompt, runtime.get_mode(session), runtime.take_mode_notice(session))
+    text = prompt
     if images:
         # 多模态：文本 + 图片内容块（Strands ContentBlock），编码交给端点
         contents: list[Any] = [{"text": text}]

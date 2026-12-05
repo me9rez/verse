@@ -6,21 +6,24 @@
 底座从 Microsoft Agent Framework 换成了 Strands Harness SDK（`strands_harness.create_harness`，
 返回一个普通 `strands.Agent`）：
   - 会话按 session 一个 Agent，`SnapshotSessionManager` 落盘到 HISTORY_DIR，构造时自动恢复；
-  - 工具只装配 read/write/edit（与旧版一致：没有 shell、没有 web），全部锁在 WorkspaceSandbox；
-  - 记忆 / skills / environment 注入 / 后台任务 / 服务端缓存一律关掉：本仓库的 agent 是
-    「终端里干活的编码 agent」，这些默认增强会引入额外的文件事实源与每轮 token 成本。
+  - 工具开放 harness 全套：shell / read / write / edit / web_fetch / web_search(Exa) /
+    programmatic_tool_caller / subagent + todos 插件；文件操作锁在 WorkspaceSandbox，shell 默认 cwd 工作区；
+  - 记忆 / environment 注入 / 后台任务 / 服务端缓存默认关掉；Skills / MCP 只在 Bot 显式配置时开启。
 """
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from strands.agent.agent import Agent
 from strands.models import ModelInfo, ModelLimits
 from strands.session import SnapshotSessionManager
 from strands.storage import LocalFileStorage
+from strands.vended_plugins.skills import Skill as AgentSkill
+from strands.vended_plugins.todos import Todos
 from strands_harness import create_harness
 
+from botconfig import SkillSpec
 from config import ConfigError, resolve_provider_key
 from images import accepts as model_accepts_images
 from projection import ProjectedOpenAIModel, ProjectedOpenAIResponsesModel
@@ -28,12 +31,17 @@ from sandbox import WorkspaceSandbox
 
 DEFAULT_MAX_OUTPUT_TOKENS = 16_384   # max_context_size 配了但 max_output_size 没配时的输出预留
 
-# harness 系统提示之后的领域块：工作区绝对路径必须告诉模型（文件工具只收绝对路径），语言跟随用户
-INSTRUCTIONS = (
-    "你是 Verse 终端里的编码 agent。工作区绝对路径：{workspace}。"
-    "文件工具 read/write/edit 只接受绝对路径，请以工作区路径为前缀，且只能访问工作区内的路径。"
-    "回答跟随用户使用的语言（用户写中文就用中文）。"
-)
+# harness 系统提示之后的领域块：工作区绝对路径必须告诉模型（文件工具只收绝对路径），语言跟随用户。
+# 定位 Personal Agent（偏个人助理）：日常事务、查资料、整理文件、写代码都接，语气自然简短；
+# 工作区边界与语言规则是硬约束，Bot 角色（见 build_agent）追加在其后，不覆盖它们。
+INSTRUCTIONS = """\
+你是 Verse 里的 Personal Agent——用户的贴身个人助理，不只是编码工具。
+日常聊天、安排待办、查资料、整理信息与文件、写代码都接；先弄清意图，能自己查证就不反问，不问空问题。
+做事直接动手：小步执行、随时汇报进度、做完给结论；删除/覆盖等不可逆操作先说清影响再做。
+回答跟随用户使用的语言（用户写中文就用中文）。语气自然像朋友，简短直接，不堆客套。
+
+硬边界：工作区绝对路径是 {workspace}。文件工具 read/write/edit 只接受绝对路径，
+必须以该路径为前缀，且只能访问工作区内的路径。"""
 
 
 def resolve_model(cfg: dict[str, Any], model_ref: str) -> tuple[str, str, dict, dict]:
@@ -110,7 +118,9 @@ def build_model(cfg: dict[str, Any], model_ref: str) -> tuple[Any, str, str, dic
 
 
 def build_agent(cfg: dict[str, Any], model_ref: str, workspace: Path, history_dir: Path,
-                session_id: str) -> tuple[Any, Agent, str, str]:
+                session_id: str, extra_instructions: str = "",
+                skills: tuple[SkillSpec, ...] = (), mcp_servers: dict[str, dict[str, Any]] | None = None,
+                ) -> tuple[Any, Agent, str, str]:
     """按 model ref + session 造一个 harness agent（一个 session 一个 Agent）。
 
     Strands 的会话是「Agent 自带的历史 + SnapshotSessionManager」：构造时按 session_id
@@ -127,17 +137,31 @@ def build_agent(cfg: dict[str, Any], model_ref: str, workspace: Path, history_di
         )
     except ValueError as exc:   # 快照管理器拒收的 sid（路径分隔符等）→ 统一中文配置错误
         raise ConfigError(f"非法 session id {session_id!r}：{exc}") from exc
+    instructions = INSTRUCTIONS.format(workspace=workspace)
+    extra = extra_instructions.strip()
+    if extra:
+        # 桌面端的 Bot 角色（Chief of staff / Reviewer …）：只追加在固定领域指令之后，
+        # 不替换工作区边界与语言规则；上限由 session/configure 把守。
+        instructions = f"{instructions}\n\n[Bot 角色]\n{extra}"
+    # Skills 用内联对象（不读文件，避免绕过 sandbox）；MCP 由 create_harness 连接并发现工具。
+    skill_objs = [
+        AgentSkill(name=s.name, description=s.description, instructions=s.instructions)
+        for s in skills
+    ]
     agent = create_harness(
         model=model,
-        instructions=INSTRUCTIONS.format(workspace=workspace),
-        # 只留文件三件套：本仓库不给 agent shell / web / 子 agent（工具越少，事件面越稳）
-        builtin_tools=["read", "write", "edit"],
-        builtin_plugins=[],          # environment 插件每轮注入日期/AGENTS.md，且要 shell 探针
+        instructions=instructions,
+        # 开放 harness 全套内置工具；web_search 走 Exa（任意 OpenAI 兼容模型都能用），
+        # 映射写法保留默认 8 个工具，不额外开启 environment 注入。
+        builtin_tools={"web_search": "exa"},
+        builtin_plugins=[],          # environment 注入关闭；todos 用 SDK 插件显式装配
+        plugins=[Todos()],           # 额外给模型 todo_write，便于多步任务跟踪
         background_tasks=False,
         caching=False,               # 任意 OpenAI 兼容端点，服务端缓存不可假设
         context_manager="auto" if budget else False,
         session=session_manager,
-        skills=False,
+        skills=cast(Any, skill_objs or False),
+        mcp_servers=cast(Any, mcp_servers or None),
         memory=False,
         sandbox=WorkspaceSandbox(workspace),
         callback_handler=None,       # 默认 handler 会往 stdout 打印流式文本，污染后端日志

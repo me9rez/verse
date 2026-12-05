@@ -1,4 +1,4 @@
-"""Verse Agent Backend 入口 —— Vue TUI 的唯一 agent 后端（JSON-RPC 2.0 over WebSocket）。
+"""Verse Agent Backend 入口 —— 桌面端的唯一 agent 后端（JSON-RPC 2.0 over WebSocket）。
 
 原 workbuddy_data/file-history-demo 的 rpc_server 迁入本仓库，成为唯一正式后端；
 方向：以后所有 agent 能力统一用 Strands Harness SDK 在本服务内开发
@@ -15,9 +15,9 @@
     bootstrap     配置装载转发 + 路径 + 日志 + 幂等 init()
     harness       模型 ref 解析 + 上下文预算 + Strands 模型/harness 装配
     thinking      思考档位（纯函数）      images   图片校验与能力门控（纯函数）
-    modes         plan/execute 指令（纯函数）  projection  图片请求投影（纯函数）
+    projection    图片请求投影（纯函数）
     sandbox       WorkspaceSandbox —— 文件工具只能碰工作区
-    runtime       RT 单实例状态 + 每会话 Agent 复用（历史/模式跨轮）
+    runtime       RT 单实例状态 + 每会话 Agent 复用（历史/Bot 配置跨轮）
     turn          一轮执行 + Strands 流事件→协议事件
     methods_*     JSON-RPC 方法（agent / model+thinking / session / config 四个域）
     dispatch      方法表 + 连接级约束     server   连接循环 + serve

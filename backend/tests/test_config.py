@@ -10,16 +10,15 @@ import config as C
 
 def test_无文件时使用内置默认(sandbox):
     with sandbox({}) as root:
-        cfg, tui, src = C.load_config(root / "proj")
+        cfg, src = C.load_config(root / "proj")
     assert cfg["default_model"] == "wb2api/cn:hy3", cfg["default_model"]
     assert cfg["gateway"]["port"] == 8765, cfg["gateway"]["port"]
-    assert tui["agent"] == "mock", tui["agent"]
     assert src == [], src
 
 
 def test_config_toml覆盖default_model并进sources(sandbox):
     with sandbox({"home/config.toml": 'default_model = "my-model"\n'}) as root:
-        cfg, _, src = C.load_config(root / "proj")
+        cfg, src = C.load_config(root / "proj")
     assert cfg["default_model"] == "my-model", cfg["default_model"]
     assert any(s.endswith("config.toml") for s in src), src
 
@@ -30,7 +29,7 @@ def test_local_toml覆盖标量且保留未覆盖键(sandbox):
         "proj/.verse/local.toml": 'default_model = "b"\n',
     }
     with sandbox(files) as root:
-        cfg, _, _ = C.load_config(root / "proj")
+        cfg, _ = C.load_config(root / "proj")
     assert cfg["default_model"] == "b", cfg["default_model"]
     assert cfg["gateway"]["port"] == 1111, cfg["gateway"]["port"]
 
@@ -41,17 +40,9 @@ def test_provider表深合并(sandbox):
         "proj/.verse/local.toml": '[providers.x]\nbase_url = "http://b"\n',
     }
     with sandbox(files) as root:
-        cfg, _, _ = C.load_config(root / "proj")
+        cfg, _ = C.load_config(root / "proj")
     assert cfg["providers"]["x"]["base_url"] == "http://b", cfg["providers"]["x"]
     assert cfg["providers"]["x"]["api_key"] == "k1", cfg["providers"]["x"]
-
-
-def test_tui_toml覆盖默认且保留未覆盖键(sandbox):
-    with sandbox({"home/tui.toml": 'agent = "rpc"\nspeed = 2.5\n'}) as root:
-        _, tui, _ = C.load_config(root / "proj")
-    assert tui["agent"] == "rpc", tui["agent"]
-    assert tui["speed"] == 2.5, tui["speed"]
-    assert tui["persist"] is True, tui["persist"]
 
 
 def test_models_overrides深合并与禁止键剔除(sandbox):
@@ -80,9 +71,9 @@ def test_models_overrides深合并与禁止键剔除(sandbox):
         ),
     }
     with sandbox(files) as root:
-        cfg, _, _ = C.load_config(root / "proj")
+        cfg, _ = C.load_config(root / "proj")
         m = cfg["models"]["probe"]
-        view = C.sanitize(cfg, C.DEFAULT_TUI)
+        view = C.sanitize(cfg)
     assert m["max_context_size"] == 200000, m          # override 生效
     assert m["display_name"] == "Probe B", m           # override 生效
     assert m["provider"] == "x", m                     # 禁止键被剔除，保留顶层
@@ -103,17 +94,17 @@ def test_models_无overrides时字段原样透传(sandbox):
         ),
     }
     with sandbox(files) as root:
-        cfg, _, _ = C.load_config(root / "proj")
+        cfg, _ = C.load_config(root / "proj")
     m = cfg["models"]["plain"]
     assert m["default_effort"] == "high", m
     assert m.get("support_efforts", []) == [] and m.get("capabilities", []) == [], m  # 未配字段不物化，消费方 .get 兜底
-    assert "overrides" not in json.dumps(C.sanitize(cfg, C.DEFAULT_TUI)), "overrides 子表不下发"
+    assert "overrides" not in json.dumps(C.sanitize(cfg)), "overrides 子表不下发"
 
 
 def test_坏toml回退默认并打stderr警告(sandbox):
     buf = io.StringIO()
     with contextlib.redirect_stderr(buf), sandbox({"home/config.toml": "default_model = [broken"}) as root:
-        cfg, _, _ = C.load_config(root / "proj")
+        cfg, _ = C.load_config(root / "proj")
     assert cfg["default_model"] == C.DEFAULTS["default_model"], cfg["default_model"]
     assert "解析失败" in buf.getvalue(), buf.getvalue()[:80]
 
@@ -126,19 +117,19 @@ def test_resolve_provider_key三级回落():
 
 def test_sanitize脱敏且保留模型表():
     cfg_s = {
-        "default_model": "m", "default_mode": "plan",
+        "default_model": "m",
         "gateway": {"host": "127.0.0.1", "port": 8765},
         "providers": {"x": {"type": "openai", "base_url": "u", "api_key": "sk-secret"}},
         "models": {"m": {"provider": "x", "model": "raw", "max_context_size": 1, "display_name": "M"}},
     }
-    s = C.sanitize(cfg_s, C.DEFAULT_TUI)
+    s = C.sanitize(cfg_s)
     assert "sk-secret" not in json.dumps(s), json.dumps(s)[:120]
     assert s["providers"][0]["api_key"] == "***set***", s["providers"][0]["api_key"]
     assert s["models"][0]["alias"] == "m" and s["models"][0]["model"] == "raw", s["models"]
 
 
-def test_未知顶层表透传且default_mode默认plan(sandbox):
+def test_未知顶层表透传(sandbox):
     with sandbox({"home/config.toml": '[future_section]\nx = 1\n'}) as root:
-        cfg, _, _ = C.load_config(root / "proj")
+        cfg, _ = C.load_config(root / "proj")
     assert cfg.get("future_section", {}).get("x") == 1, cfg.get("future_section")
-    assert C.DEFAULTS["default_mode"] == "plan", C.DEFAULTS["default_mode"]
+    assert "default_mode" not in C.DEFAULTS, "Plan 模式已删除，配置不再有 default_mode"

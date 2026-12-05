@@ -1,4 +1,4 @@
-"""agent 轮次域的方法实现 —— agent/chat · agent/cancel · agent/reset。
+"""agent 轮次域的方法实现 —— agent/chat · agent/cancel · agent/reset · agent/compact。
 
 一轮的终态规则（协议 §4.4）：run() 里恰好发一个终态——成功 result、取消 -32001、
 其他异常 -32000（超时也归这里，换成中文原因）。事件在终态之前随意多，
@@ -12,6 +12,7 @@ import traceback
 from typing import Any
 
 import images as images_domain
+import compact
 import rpc_protocol
 import runtime
 import turn
@@ -89,3 +90,39 @@ async def h_reset(conn: Conn, rid: Any, params: dict) -> None:
     runtime.reset_session(str(params.get("session") or ""))
     if rid is not None:
         await conn.reply(rid, {"reset": True})
+
+
+async def h_compact(conn: Conn, rid: Any, params: dict) -> None:
+    """压缩会话上下文：同一模型总结历史 → 摘要替换消息 → 覆盖磁盘快照。
+
+    有轮次在跑时拒绝（-32003，同会话并行写历史的门也要挡住这里）；历史太短
+    不算失败，回 {"compacted": false}。摘要调用是独立的一次推理，原始消息
+    丢弃不可逆，由前端在触发前用系统提示告知。
+    """
+    sid = str(params.get("session") or "").strip()
+    if not sid:
+        await conn.fail(rid, rpc_protocol.INVALID_PARAMS, "params.session 必须是非空字符串")
+        return
+    busy = conn.tasks.get(sid)
+    if busy is not None and not busy.done():
+        await conn.fail(rid, rpc_protocol.SESSION_BUSY, "该会话上一轮还在跑，先 agent/cancel")
+        return
+    try:
+        runtime.ensure_agent()
+    except ConfigError as e:
+        await conn.fail(rid, rpc_protocol.RUN_FAILED, str(e))
+        return
+    agent = runtime.agent_for(sid)
+    if len(agent.messages) < compact.MIN_MESSAGES:
+        await conn.reply(rid, {"compacted": False, "message": "对话历史太短，无需压缩",
+                               "before": len(agent.messages), "after": len(agent.messages)})
+        return
+    try:
+        summary = await compact.summarize(agent.model, list(agent.messages))
+        before, after = compact.apply(agent, summary)
+    except Exception as exc:  # noqa: BLE001 —— 摘要调用失败转成 JSON-RPC error
+        log.error("agent/compact 失败: %s", exc)
+        await conn.fail(rid, rpc_protocol.RUN_FAILED, f"压缩失败：{exc}"[:600])
+        return
+    log.info("会话 %s 上下文已压缩：%d → %d 条消息", sid, before, after)
+    await conn.reply(rid, {"compacted": True, "before": before, "after": after})

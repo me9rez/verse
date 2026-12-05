@@ -36,7 +36,7 @@ def test_重连后磁盘历史仍可恢复(live_server):
         sid_a = new_sid("reconn")
         async with connect(RPC_URL) as ws1:
             await chat(ws1, sid_a, "记住：我这次的身份是小明。只答「记住了」。")
-        async with connect(RPC_URL) as ws2:  # 模拟 TUI 重启后 /open：新连接、同一存储 sid
+        async with connect(RPC_URL) as ws2:  # 模拟桌面端重启后恢复：新连接、同一存储 sid
             a2, _ = await chat(ws2, sid_a, "我这次的身份是谁？只答名字。")
         assert "小明" in a2, f"重连后恢复：磁盘历史还在 — {a2[:40]}"
     _run(inner())

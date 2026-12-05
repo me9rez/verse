@@ -17,6 +17,12 @@ JSON-RPC 2.0 over WebSocket 协议
   {"jsonrpc":"2.0","id":9,"method":"agent/cancel","params":{"session":"<sid>"}}
       → 应答 {"result":{"cancelled":true|false}}；被取消那轮的 chat 请求另收 -32001 终态
   {"jsonrpc":"2.0","id":2,"method":"agent/reset","params":{"session":"<sid>"}}
+  {"jsonrpc":"2.0","id":15,"method":"agent/compact","params":{"session":"<sid>"}}
+      → 应答 {"result":{"compacted":true,"before":N,"after":M}}；
+        历史太短（< compact.MIN_MESSAGES）时 {"compacted":false,"message":...}，不算失败。
+      → 语义：压缩会话上下文——用该会话的同一模型把历史总结成一段摘要，
+        消息历史整体替换为一条带摘要的 user 消息，磁盘快照整体覆盖（原始消息丢弃，不可逆）。
+        有轮次在跑时拒绝（-32003）。前端唯一入口是斜杠命令 /compact。
   {"jsonrpc":"2.0","id":7,"method":"model/set","params":{"model":"<模型 id>"}}
       → 应答 {"result":{"model":"<新 id>","provider":...,"rebuilt":true}}
       → 语义：切服务端默认模型 = 校验新模型 + 丢弃内存里的会话 Agent（全局生效，
@@ -26,7 +32,7 @@ JSON-RPC 2.0 over WebSocket 协议
   {"jsonrpc":"2.0","id":4,"method":"config/get"}
       → {"result":{"config":<脱敏视图>,"sources":[实际读到的 toml 绝对路径]}}
       → config.providers[].api_key 恒为 "***set***"|"",明文永不下发；
-        gateway.workspace/history 为服务端解析后的绝对路径；tui = TUI 偏好生效值。
+        gateway.workspace/history 为服务端解析后的绝对路径。
         config.thinking.effort = 当前思考档位（运行时状态，非 toml 配置，见 thinking/set）。
   {"jsonrpc":"2.0","id":10,"method":"thinking/get"}
       → 应答 {"result":{"effort":"low|medium|high|xhigh|max|off|", "model":"<当前模型>",
@@ -37,15 +43,19 @@ JSON-RPC 2.0 over WebSocket 协议
       → 语义：思考强度（Kimi [models.*].support_efforts/default_effort/off_effort），全局状态，
         下一轮 chat 生效；与 model/set 不同——不重建 harness，会话历史与 Agent 不受影响。
         "off" 映射到模型的 off_effort（没配则发端点通用的 "none"）；EFFORT 空 = 不发思考参数。
-  {"jsonrpc":"2.0","id":8,"method":"mode/get","params":{"session":"<sid>"}}
-      → 应答 {"result":{"session":"<sid>","mode":"plan"|"execute"}}
-  {"jsonrpc":"2.0","id":9,"method":"mode/set","params":{"session":"<sid>","mode":"plan"|"execute"}}
-      → 应答 {"result":{"session","mode","previous","changed","notify"}}
-      → 语义：plan/execute 模式，按会话隔离，默认取 config 的 default_mode。
-        plan = 规划/澄清/求批准，execute = 动手执行——指令级切换，下一轮把模式指令
-        注入用户消息；changed=true 时那一轮额外带 [Mode changed] 提示。
-        同值切换 changed=false 且不发通知；非法 mode → -32602；空参数 → -32602。
-        依赖服务端会话状态复用（runtime.RT.modes）；进程重启后模式回到默认。
+  {"jsonrpc":"2.0","id":14,"method":"session/configure","params":{
+     "session":"<sid>","instructions":"<角色指令>",
+     "skills":[{"name":"<kebab-case>","description":"<一句话>","instructions":"<markdown>"}],
+     "mcp_servers":{"<name>":{"command":"<stdio 命令>","args":[...],"env":{...}}
+                             | {"url":"<http(s) URL>","headers":{...}}}}}
+      → 应答 {"result":{"session","configured":bool,"changed":bool,"length":int,
+                         "skills":int,"mcp_servers":int}}
+      → 语义：给该会话配置 Bot（桌面端「Bot 人物设定」）。instructions 只追加在固定领域指令之后，
+        不覆盖工作区边界/语言规则（≤4000 字）；skills 是内联 Agent Skill（name 必须 kebab-case，
+        description ≤800、instructions ≤20000，最多 20 个）；mcp_servers 是标准 mcpServers 配置
+        （stdio 的 command/args/env/cwd 或 HTTP 的 url/headers，最多 20 个）。
+        非法结构/超长 → -32602；三者都空 = 清空。有变化时丢弃该会话内存 Agent 并 shutdown
+        （MCP 子进程跟着收掉），下一轮按新配置重建；磁盘历史不受影响。
   {"jsonrpc":"2.0","id":12,"method":"theme/list"}
       → 应答 {"result":{"current":"<生效主题名>","requested":"<配置里写的主题名>",
              "base":"dark"|"light","colors":{<19 个 token → "#rrggbb">},
@@ -55,11 +65,11 @@ JSON-RPC 2.0 over WebSocket 协议
         自定义主题 schema 与 Kimi Code 相同：
           {"name":"ember","displayName"?,"base"?:"dark"|"light","colors":{"<token>":"#rrggbb"}}
         未写的 token 回退 base 调色板；非法色值/未知 token 静默跳过；坏文件只跳过它自己。
-        config/get 的 tui.theme 是同一份配置（谁能改：用户写 tui.toml）。
+        桌面端把主题选择存在 localStorage，不由后端持久化。
   {"jsonrpc":"2.0","id":13,"method":"theme/set","params":{"name":"<主题名>"}}
       → 应答 {"result":{"name":"<生效名>","base":"dark"|"light","colors":{<19 个 token>}}}
-      → 语义：**会话内**切换，不写 tui.toml（持久化由用户在 tui.toml 的 theme 字段自己决定；
-        没找到对应主题文件时按内置名处理，完全认不出 → -32602）。
+      → 语义：**会话内**切换，不写配置文件；
+        没找到对应主题文件时按内置名处理，完全认不出 → -32602。
         前端拿到 colors 后重建 palette 并把转写区全量重绘（行样式是渲染时求值的，见 rows.ts）。
   {"jsonrpc":"2.0","id":3,"method":"initialize"} / {"method":"ping"}
 
@@ -88,7 +98,6 @@ JSON-RPC 2.0 over WebSocket 协议
 
 配置（唯一来源 = TOML 文件，实现见 config.py；没有任何业务环境变量）：
   $VERSE_HOME/config.toml    默认 ~/.verse/config.toml   providers/models/gateway/默认值
-  $VERSE_HOME/tui.toml       默认 ~/.verse/tui.toml      TUI 偏好（agent/speed/persist/shot/check）
   <repo>/.verse/local.toml   项目级覆盖（标量替换、表递归深合并）
   唯一环境变量 VERSE_HOME = 换配置目录，不参与业务配置。坏文件 = 警告+回退默认，不中断启动。
   密钥：providers.<name>.api_key 明文存文件；config/get 只下发 "***set***"|"",明文永不外传。
@@ -115,9 +124,10 @@ SERVER_VERSION = "1.0.0"
 
 # initialize.result.methods 的能力发现清单；必须等于 dispatch.HANDLERS 的键集合
 # （test_unit_protocol 守着这条不变量——清单撒谎会让客户端误判服务端能力）
-METHODS = ["initialize", "ping", "agent/chat", "agent/cancel", "agent/reset",
+METHODS = ["initialize", "ping", "agent/chat", "agent/cancel", "agent/reset", "agent/compact",
            "model/set", "thinking/get", "thinking/set",
-           "mode/get", "mode/set", "theme/list", "theme/set", "config/get"]
+           "session/configure",
+           "theme/list", "theme/set", "config/get"]
 
 
 def event(session: str, ev: dict[str, Any]) -> dict[str, Any]:

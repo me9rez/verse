@@ -3,9 +3,8 @@ node_modules/
 .agent-sandbox/
 .env
 .env.local
-.verse-sessions/
 .hermes/
-dist/
+.alma-snapshots
 
 # 项目级 TOML 配置（机器本地，含端点/路径）
 .verse/
